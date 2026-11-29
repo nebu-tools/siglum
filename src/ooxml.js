@@ -117,7 +117,7 @@ const RELS_PART = "/word/_rels/document.xml.rels";
  * Reads the content controls of one part, in its order. `place` is where a
  * control is: "body", "header", "footnote", "endnote" or "comment"; a control
  * in a text box of the body is in "box". `emit` gets each control
- * {tag, id, current, original, place} when it opens, a note reference
+ * {tag, id, title, current, original, place} when it opens, a note reference
  * {ref: {kind, id}}, and the end of a section {sect: [r:id of its headers
  * and footers]}; a control in a note also carries `note`, the note's id.
  */
@@ -161,6 +161,7 @@ function controlReader(place, emit) {
     }
     if (sdtPr && parent?.local === "sdtPr" && parent.uri === W) {
       if (name === "tag") sdtPr.tag = attr(node, W, "val") ?? "";
+      else if (name === "alias") sdtPr.title = attr(node, W, "val") ?? "";
       else if (name === "id") sdtPr.id = attr(node, W, "val") ?? null;
       else if (name === "showingPlcHdr") sdtPr.placeholder = on(node);
     }
@@ -192,7 +193,7 @@ function controlReader(place, emit) {
       undo.push(k);
       if (k === SKIP) skip = 1;
       else if (k === SDT) {
-        const entry = { tag: null, id: null, current: "", original: "", place: box && place === "body" ? "box" : place, placeholder: false };
+        const entry = { tag: null, id: null, title: "", current: "", original: "", place: box && place === "body" ? "box" : place, placeholder: false };
         if (note != null) entry.note = note;
         emit(entry);
         controls.push(entry);

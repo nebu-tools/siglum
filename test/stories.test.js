@@ -196,12 +196,26 @@ test("a citation that reads empty outside the body is checked in the OOXML", asy
   const s = session();
   const { doc, context } = fakeStories([
     { story: "body", tag: t("1"), text: "[1]" },
-    { story: "box", tag: t("2"), text: "[2]" },
+    { story: "footnote", note: 1, tag: t("2"), text: "[2]" },
   ]);
   await readControls(context, s);
   doc.controls[1].shown = "";
   await readControls(context, s);
   assert.equal(doc.ooxmlReads, 2);
+});
+
+test("a text box's citation comes from the OOXML, and between reads keeps the text last written", async () => {
+  const s = session();
+  const { doc, context } = fakeStories([
+    { story: "body", tag: t("1"), text: "[?]" },
+    { story: "box", tag: t("2"), text: "[?]" },
+  ]);
+  const store = storeOf({ 1: "a", 2: "b" });
+  await refresh(context, s, { store });
+  assert.deepEqual(texts(doc), { [1]: "[1]", [2]: "[2]" });
+  const r = await refresh(context, s, { store });
+  assert.equal(doc.ooxmlReads, 1);
+  assert.deepEqual([r.citations.length, r.bibs.length], [0, 0]);
 });
 
 test("an OOXML that does not hold a note Word lists refuses before anything is written", async () => {
@@ -276,14 +290,18 @@ test("a section that links a header holding a control keeps the fast path off; l
   assert.equal(linksHeaders(pack(sect([]), sect([]))), false);
 });
 
-test("a citation in a text box that Word does not list is left alone and reported", async () => {
-  const { context } = fakeStories([
-    { story: "body", tag: t("1"), text: "[1]" },
+test("a citation in a text box that Word does not list is left alone, reported, and not numbered", async () => {
+  const { doc, context } = fakeStories([
     { story: "box", tag: t("x"), text: "[?]" },
+    { story: "body", tag: t("1"), text: "[?]" },
   ]);
   const real = context.document.contentControls;
   Object.defineProperty(context.document, "contentControls", { get() { const c = real; c.getByTag = () => ({ items: [], load() {} }); return c; } });
-  const r = await readControls(context, session());
-  assert.deepEqual(order(r), ["body:1"]);
+  const s = session();
+  const r = await refresh(context, s, { store: storeOf({ x: "b", 1: "a" }) });
   assert.deepEqual(r.unmanaged, [{ place: "box", id: "x", text: "[?]" }]);
+  assert.deepEqual(texts(doc), { x: "[?]", [1]: "[1]" });
+  const again = await refresh(context, s, { store: storeOf({ x: "b", 1: "a" }) });
+  assert.deepEqual(again.unmanaged, [{ place: "box", id: "x", text: "[?]" }]);
+  assert.equal(again.citations.length, 0);
 });

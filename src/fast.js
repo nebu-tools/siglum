@@ -5,8 +5,8 @@
 // citations go in the same write. Works without Word; the Office.js calls
 // run against the given context.
 
-import { bookmarkNames, rewriteCitationTexts, runsText } from "./ooxml.js";
-import { readLists } from "./stories.js";
+import { bookmarkNames, rewriteCitationTexts, runsText, documentControls } from "./ooxml.js";
+import { readLists, idKey } from "./stories.js";
 import { STORIES } from "./order.js";
 
 /** Citations rewritten by one whole-body OOXML write instead of one write per
@@ -106,9 +106,14 @@ export async function fastCites(context, session, items, controls, planned, rest
     // written above, reads back as planned; the rest stays as it was.
     const wantRuns = new Map(planned.map((c) => [c.index, runsText(c.runs)]));
     const want = new Map(items.map((x, i) => [`${x.story}:${x.id}`, wantRuns.has(i) ? wantRuns.get(i) : controls[i].current]));
-    const boxTags = items.filter((x) => x.story === "box").map((x) => x.tag);
-    const { lists } = await readLists(context, session, { boxTags });
-    const now = new Map(STORIES.flatMap((s) => (lists[s] ?? []).map((x) => [`${s}:${x.id}`, x.text])));
+    const { lists } = await readLists(context, session);
+    const now = new Map(STORIES.flatMap((s) => (lists[s] ?? []).filter((x) => x.cc).map((x) => [`${s}:${x.id}`, x.text])));
+    if (whole.some((c) => c.story === "box")) {
+      // Office.js reaches a text box's control slowly: its text comes from the OOXML.
+      const after = doc.body.getOoxml();
+      await context.sync();
+      for (const c of documentControls(after.value).controls) if (c.place === "box") now.set(`box:${idKey(c.id)}`, c.current);
+    }
     const left = rest.filter((c) => !WHOLE.has(c.story) || now.get(`${c.story}:${c.id}`) !== want.get(`${c.story}:${c.id}`));
     return { left, wrote: true };
   } catch (e) {

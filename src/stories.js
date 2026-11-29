@@ -29,13 +29,17 @@ export function reachesStories(session) {
 /**
  * The controls of each story as Word lists them, ours only: {story: [item]},
  * an item {cc, story, id, tag, title, text?, placeholderText?, section?}.
- * Bibliographies count only in the body. `boxTags` are the tags of the text
- * boxes' controls: Office.js lists those only by tag. With `texts` the texts
- * are loaded too, and `tracked` says whether any story holds tracked changes.
+ * Bibliographies count only in the body. With `texts` the texts are loaded
+ * too, and `tracked` says whether any story holds tracked changes.
  * `comments` names the document's comments, whose controls only the OOXML
  * shows. Three syncs, two without texts.
+ *
+ * Text boxes are not read here: Office.js finds a text box's control only
+ * by its tag, at about 65 ms each in a large document. Their controls come
+ * from the last OOXML read, as `session.order` keeps them, with `cc` null;
+ * `resolveControls` finds them when they need a write.
  */
-export async function readLists(context, session, { texts = true, boxTags = [] } = {}) {
+export async function readLists(context, session, { texts = true } = {}) {
   const doc = context.document;
   const props = texts ? PROPS : TAGS;
   const reach = reachesStories(session);
@@ -73,7 +77,6 @@ export async function readLists(context, session, { texts = true, boxTags = [] }
       }
     });
   }
-  const boxColls = reach ? byTags(context, boxTags, props) : [];
   if (reach) await context.sync();
 
   const make = (cc, story, extra) => item(cc, story, extra, texts);
@@ -92,13 +95,14 @@ export async function readLists(context, session, { texts = true, boxTags = [] }
       lists.header.push(make(cc, "header", { section }));
     }
   }
-  lists.box = boxItems(boxColls, seen, texts);
+  lists.box = reach ? (session.order ?? []).filter((o) => o.story === "box").map((o) => ({ cc: null, story: "box", id: o.id, tag: o.tag, title: o.title, text: o.text, placeholderText: "" })) : [];
 
   let tracked = false;
   if (texts) {
     tracked = true;
     try {
-      const changes = [...Object.values(bodies), ...headerBodies, ...lists.box.map((x) => x.cc)].map((b) => {
+      // Word does not list a text box's tracked changes: see readControls.
+      const changes = [...Object.values(bodies), ...headerBodies].map((b) => {
         const t = b.getTrackedChanges();
         t.load("items");
         return t;
@@ -112,30 +116,9 @@ export async function readLists(context, session, { texts = true, boxTags = [] }
   return { lists, tracked, reach, comments: comments ? comments.items.map((c) => c.id).join("|") : "" };
 }
 
-// Office.js lists a text box's controls only by tag, from all stories at once.
-function byTags(context, tags, props) {
-  return [...new Set(tags)].map((tag) => {
-    const c = context.document.contentControls.getByTag(tag);
-    c.load(props);
-    return c;
-  });
-}
 const item = (cc, story, extra = {}, texts = true) => ({
   cc, story, id: idKey(cc.id), tag: cc.tag, title: cc.title, ...(texts ? { text: cc.text, placeholderText: cc.placeholderText } : {}), ...extra,
 });
-// The text boxes' controls among those found by tag: the ones no other story lists.
-function boxItems(colls, seen, texts = true) {
-  const out = [];
-  for (const c of colls) {
-    for (const cc of c.items) {
-      if (seen.has(idKey(cc.id))) continue;
-      seen.add(idKey(cc.id));
-      out.push(item(cc, "box", {}, texts));
-    }
-  }
-  return out;
-}
-
 /** The order of the tags in the body and the notes, to notice deletions and pastes. */
 export const signatureOf = (lists) => ["body", "footnote", "endnote"].map((s) => (lists[s] ?? []).map((x) => x.tag).join("|")).join("||");
 
@@ -177,8 +160,12 @@ const shown = (x) => (x.placeholderText && x.text === x.placeholderText ? "" : x
  * the OOXML in any case; `lists` reuses lists read before.
  *
  * Returns {items, controls, tracked, ooxml, signature, unmanaged, lists}:
- * `items[i]` is the Word control for `controls[i]` (plan's input), and
- * `unmanaged` the citations Siglum leaves alone: [{place, id, text}].
+ * `items[i]` is {cc, story, id, tag, title} for `controls[i]` (plan's
+ * input), with `cc` null for a text box's control, and `unmanaged` the
+ * citations Siglum leaves alone: [{place, id, text}].
+ *
+ * Word lists no tracked changes in text boxes, and between OOXML reads a
+ * text box's citation keeps the text the last read or write gave it.
  *
  * Throws an OoxmlError, before anything is written, when the OOXML is not
  * well-formed or its controls are not the ones Word lists: then the texts
@@ -186,8 +173,7 @@ const shown = (x) => (x.placeholderText && x.text === x.placeholderText ? "" : x
  */
 export async function readControls(context, session, { force = false, lists: given } = {}) {
   const known = session.order ?? null;
-  const boxTags = (known ?? []).filter((x) => x.story === "box").map((x) => x.tag);
-  const read = given ?? await readLists(context, session, { boxTags });
+  const read = given ?? await readLists(context, session);
   const { lists, tracked, reach } = read;
   const unmanaged = reach ? [] : await outside(context, lists);
   let order = null;
@@ -206,7 +192,7 @@ export async function readControls(context, session, { force = false, lists: giv
     texts = items.map((x) => ({ current: shown(x), original: shown(x) }));
     unmanaged.push(...(session.unreached ?? []));
   } else {
-    const full = await readOoxml(context, read);
+    const full = await readOoxml(context, session, read);
     items = full.items;
     texts = full.texts;
     unmanaged.push(...full.unmanaged);
@@ -215,7 +201,7 @@ export async function readControls(context, session, { force = false, lists: giv
     session.unreached = full.unmanaged.filter((u) => u.place === "comment" || u.place === "box");
     ooxml = true;
   }
-  session.order = items.map((x) => ({ story: x.story, id: x.id, tag: x.tag }));
+  session.order = items.map((x, i) => ({ story: x.story, id: x.id, tag: x.tag, title: x.title, text: texts[i].current }));
   const controls = items.map((x, i) => (isCite(x)
     ? { kind: "cite", tag: x.tag, title: x.title, current: texts[i].current, original: texts[i].original, place: x.story }
     : { kind: "bib", current: texts[i].current }));
@@ -228,20 +214,15 @@ export async function readControls(context, session, { force = false, lists: giv
  * story that Word lists but the OOXML leaves out, as a host might, is not
  * managed; its citations are reported.
  */
-async function readOoxml(context, read) {
+async function readOoxml(context, session, read) {
   const { lists } = read;
   const ooxml = context.document.body.getOoxml();
   await context.sync();
   const { controls: found, comments } = documentControls(ooxml.value);
   const ours = found.filter((c) => (c.place === "body" ? isOurs(c) : isCite(c)));
-  // Text boxes are listed by tag: find the ones this read brings.
-  const boxTags = [...new Set(ours.filter((c) => c.place === "box").map((c) => c.tag))];
-  const listed = new Set((lists.box ?? []).map((x) => x.tag));
-  if (read.reach && boxTags.some((t) => !listed.has(t))) {
-    const colls = byTags(context, boxTags, PROPS);
-    await context.sync();
-    lists.box = boxItems(colls, new Set(STORIES.filter((s) => s !== "box").flatMap((s) => (lists[s] ?? []).map((x) => x.id))), true);
-  }
+  // A text box's controls come from the OOXML alone; resolveControls finds them when they are written.
+  const unreachable = new Set(session.unreachable ?? []);
+  lists.box = read.reach ? ours.filter((c) => c.place === "box" && !unreachable.has(idKey(c.id))).map((c) => ({ cc: null, story: "box", id: idKey(c.id), tag: c.tag, title: c.title, text: c.current, placeholderText: "" })) : [];
   const unmanaged = comments.filter(isCite).map((c) => ({ place: "comment", id: c.tag.slice(CITE_PREFIX.length), text: c.current }));
   const queues = new Map();
   const skip = new Set();
@@ -269,9 +250,9 @@ async function readOoxml(context, read) {
   for (const c of ours) {
     if (skip.has(c.place)) continue;
     if (!read.reach && c.place !== "body") continue;
-    const x = queues.get(`${c.place}:${c.tag}`)?.shift();
     // Office.js does not reach every text box: one made through Word's object model it may not list.
-    if (!x && c.place === "box") { unmanaged.push({ place: "box", id: c.tag.slice(CITE_PREFIX.length), text: c.current }); continue; }
+    if (c.place === "box" && unreachable.has(idKey(c.id))) { unmanaged.push({ place: "box", id: c.tag.slice(CITE_PREFIX.length), text: c.current }); continue; }
+    const x = queues.get(`${c.place}:${c.tag}`)?.shift();
     const at = x && index.get(c.place).get(x);
     if (!x || (c.place !== "header" && at < (last.get(c.place) ?? -1))) { missing++; continue; }
     last.set(c.place, at);
@@ -299,6 +280,30 @@ async function outside(context, lists) {
   await context.sync();
   const inBody = new Set(lists.body.map((x) => x.id));
   return all.items.filter((cc) => isCite(cc) && !inBody.has(idKey(cc.id))).map((cc) => ({ place: "elsewhere", id: cc.tag.slice(CITE_PREFIX.length), text: cc.text }));
+}
+
+/**
+ * Finds the Word controls of `items` that have none yet, the text boxes'
+ * controls, in one sync. Returns the indices of those Word does not list:
+ * they are not managed from now on (`session.unreachable`), and the caller
+ * plans without them.
+ */
+export async function resolveControls(context, session, { items, controls }, indices) {
+  const want = [...new Set(indices)].filter((i) => !items[i].cc);
+  if (!want.length) return [];
+  const found = findControls(context, want.map((i) => items[i]));
+  await context.sync();
+  const lost = [];
+  found().forEach((cc, k) => {
+    if (cc) items[want[k]].cc = cc;
+    else lost.push(want[k]);
+  });
+  if (lost.length) {
+    session.unreachable = [...new Set([...(session.unreachable ?? []), ...lost.map((i) => items[i].id)])];
+    session.order = (session.order ?? []).filter((o) => !(o.story === "box" && session.unreachable.includes(o.id)));
+    session.unreached = [...(session.unreached ?? []), ...lost.map((i) => ({ place: "box", id: items[i].tag.slice(CITE_PREFIX.length), text: controls[i].current }))];
+  }
+  return lost;
 }
 
 /**

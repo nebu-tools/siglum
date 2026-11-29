@@ -11,7 +11,7 @@ import {
 import { documentText, UserError } from "./messages.js";
 import { paragraphStyle, runXml, runsText, escapeXml } from "./ooxml.js";
 import { fastEligible, fastCites } from "./fast.js";
-import { isCite, isOurs, readControls, readLists, findControls, reachesStories, signatureOf as signatureOfLists, signature as storySignature } from "./stories.js";
+import { isCite, isOurs, readControls, readLists, findControls, resolveControls, reachesStories, idKey, signatureOf as signatureOfLists, signature as storySignature } from "./stories.js";
 import { followOrder, STORIES } from "./order.js";
 
 export { readControls };
@@ -127,10 +127,11 @@ export async function unlinkDocument(context, session) {
   const parts = [NS, BACKUP_NS].map((ns) => context.document.customXmlParts.getByNamespace(ns));
   for (const p of parts) p.load("items");
   await context.sync();
-  const { items } = await readControls(context, session, { force: true });
+  const read = await readControls(context, session, { force: true });
+  await resolveControls(context, session, read, read.items.map((_, i) => i));
   for (const p of parts) for (const part of p.items) part.delete();
   await writeUntracked(context, () => {
-    for (const x of items) x.cc.delete(true);
+    for (const x of read.items) x.cc?.delete(true);
   });
   session.order = null;
   return refresh(context, session);
@@ -294,12 +295,29 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
     read = await readControls(context, session, { force: true, lists: read.lists });
     p = planFrom(read);
   }
+  const freshIds = new Set(fresh.map((id) => idKey(id)));
+  if (freshIds.size && !read.ooxml && ![...freshIds].every((id) => read.items.some((x) => x.id === id))) {
+    // A citation just added where the lists do not reach, as in a text box.
+    read = await readControls(context, session, { force: true, lists: read.lists });
+    p = planFrom(read);
+  }
+  // A text box's control is found when it needs a write. One that Word does
+  // not list leaves the plan, which is made again without it.
+  const isFresh = (i) => freshIds.has(read.items[i].id);
+  const touch = (q) => [...q.removes, ...q.citations.filter((c) => isFresh(c.index) || !fastEligible({ tracked: read.tracked, bibs: q.bibs.length, removes: q.removes.length, cites: q.citations.length, withOthers: true })).map((c) => c.index)];
+  const lost = await resolveControls(context, session, read, touch(p));
+  if (lost.length) {
+    const gone = new Set(lost);
+    const keep = (_, i) => !gone.has(i);
+    read = { ...read, items: read.items.filter(keep), controls: read.controls.filter(keep), unmanaged: [...read.unmanaged, ...lost.map((i) => ({ place: "box", id: read.items[i].tag.slice(CITE_PREFIX.length), text: read.controls[i].current }))] };
+    p = planFrom(read);
+    await resolveControls(context, session, read, touch(p));
+  }
   const { items, controls, tracked } = read;
   const ccs = items.map((x) => x.cc);
   const bibs = p.bibs.map((b) => ({ id: ccs[b.index].id, entries: b.entries, hunks: b.hunks, paragraphs: paragraphsOf(controls[b.index].current).length }));
   const writeBibs = await prepareBibliographies(context, bibs);
-  const freshIds = new Set(fresh.map(String));
-  const own = p.citations.filter((c) => freshIds.has(String(ccs[c.index].id)));
+  const own = p.citations.filter((c) => isFresh(c.index) && ccs[c.index]);
   for (const c of own) writeRuns(ccs[c.index], c.runs);
   if (p.store) await saveStore(context, p.store);
   else if (own.length) await context.sync();
@@ -331,6 +349,9 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
       });
     }
   }
+  // A text box's citation keeps, until the next OOXML read, the text written to it.
+  const written = new Map(p.citations.map((c) => [`${items[c.index].story}:${items[c.index].id}`, runsText(c.runs)]));
+  for (const o of session.order ?? []) if (o.story === "box" && written.has(`box:${o.id}`)) o.text = written.get(`box:${o.id}`);
   const work = { citations: rest, total, done: total - rest.length };
   // The order of the controls as this refresh leaves it, for the watcher.
   // Text writes change no tags, so this also holds when the first batch below fails.
@@ -402,10 +423,10 @@ export async function citationAtCursor(context, session) {
  */
 export async function editCitation(context, session, id, items, { store } = {}) {
   store = store ?? await openStore(context, session);
-  const { items: found } = await readControls(context, session);
-  const ccs = found.map((x) => x.cc);
-  const at = ccs.findIndex((cc) => cc.tag === CITE_PREFIX + id);
-  if (at < 0) throw new UserError("error.noSuchCitation");
+  const read = await readControls(context, session);
+  const at = read.items.findIndex((x) => x.tag === CITE_PREFIX + id);
+  if (at < 0 || (await resolveControls(context, session, read, [at])).length) throw new UserError("error.noSuchCitation");
+  const ccs = read.items.map((x) => x.cc);
   if (!items.length) {
     await writeUntracked(context, () => { ccs[at].delete(false); });
     return refresh(context, session, { store });
@@ -456,13 +477,12 @@ export async function insertCitation(context, session, items, { onVisible } = {}
   await context.sync();
   const next = { ...store, citations: { ...store.citations, [id]: all } };
   // Its number, from the order of the tags alone: texts cost twice as much to read.
-  const boxTags = (session.order ?? []).filter((x) => x.story === "box").map((x) => x.tag);
-  const { lists } = await readLists(context, session, { texts: false, boxTags });
+  const { lists } = await readLists(context, session, { texts: false });
   const order = followOrder(session.order, Object.fromEntries(STORIES.map((s) => [s, (lists[s] ?? []).map((x) => x.id)])));
   if (order) {
     const byId = new Map(STORIES.flatMap((s) => (lists[s] ?? []).map((x) => [`${s}:${x.id}`, x])));
     const ours = order.map((o) => byId.get(`${o.story}:${o.id}`));
-    const at = ours.findIndex((x) => x.cc.id === cc.id);
+    const at = ours.findIndex((x) => x.cc && x.cc.id === cc.id);
     const quick = ours.map((x) => (isCite(x) ? { kind: "cite", tag: x.tag, title: x.title, current: CITE_NEW, original: CITE_NEW, place: x.story } : { kind: "bib", current: "" }));
     const first = plan(quick, next, session.renderer, { locale }).citations.find((c) => c.index === at);
     if (first) writeRuns(cc, first.runs);
