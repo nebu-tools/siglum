@@ -275,3 +275,15 @@ test("a section that links a header holding a control keeps the fast path off; l
   assert.equal(linksHeaders(pack(sect(["default:h1", "even:e1"]), sect(["default:h2"]))), false);
   assert.equal(linksHeaders(pack(sect([]), sect([]))), false);
 });
+
+test("a citation in a text box that Word does not list is left alone and reported", async () => {
+  const { context } = fakeStories([
+    { story: "body", tag: t("1"), text: "[1]" },
+    { story: "box", tag: t("x"), text: "[?]" },
+  ]);
+  const real = context.document.contentControls;
+  Object.defineProperty(context.document, "contentControls", { get() { const c = real; c.getByTag = () => ({ items: [], load() {} }); return c; } });
+  const r = await readControls(context, session());
+  assert.deepEqual(order(r), ["body:1"]);
+  assert.deepEqual(r.unmanaged, [{ place: "box", id: "x", text: "[?]" }]);
+});

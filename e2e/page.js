@@ -393,7 +393,7 @@ const shape = async () => (await bodyText()).replace(NUMBER, "[#]").replace(/\r+
 async function markerCase(name, paragraphs, want, extra, why) {
   await body(...paragraphs);
   const r = await refresh();
-  const got = { text: await shape(), cites: await citedKeys(), lost: r.lostMarkers ?? [], unknown: (r.unknownMarkers ?? []).map((u) => u.text) };
+  const got = { text: await shape(), cites: await citedKeys(), lost: r.lostMarkers ?? [], unknown: (r.unknownMarkers ?? []).map((u) => u.text), ...(r.error ? { error: r.error } : {}) };
   const more = extra ? await extra(r) : true;
   const ok = (want.text == null || got.text === want.text) && same(got.cites, want.cites) && same(got.lost, want.lost ?? []) && same(got.unknown, want.unknown ?? []) && more === true;
   (why ? (...a) => known(...a, why) : check)(name, ok, { got, want, more });

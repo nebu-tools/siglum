@@ -204,14 +204,15 @@ export async function readControls(context, session, { force = false, lists: giv
     const byId = new Map(STORIES.flatMap((s) => (lists[s] ?? []).map((x) => [`${s}:${x.id}`, x])));
     items = order.map((o) => byId.get(`${o.story}:${o.id}`));
     texts = items.map((x) => ({ current: shown(x), original: shown(x) }));
-    unmanaged.push(...(session.inComments ?? []));
+    unmanaged.push(...(session.unreached ?? []));
   } else {
     const full = await readOoxml(context, read);
     items = full.items;
     texts = full.texts;
     unmanaged.push(...full.unmanaged);
     session.comments = read.comments;
-    session.inComments = full.unmanaged.filter((u) => u.place === "comment");
+    // What only the OOXML shows: citations in comments and in text boxes Office.js does not list.
+    session.unreached = full.unmanaged.filter((u) => u.place === "comment" || u.place === "box");
     ooxml = true;
   }
   session.order = items.map((x) => ({ story: x.story, id: x.id, tag: x.tag }));
@@ -269,6 +270,8 @@ async function readOoxml(context, read) {
     if (skip.has(c.place)) continue;
     if (!read.reach && c.place !== "body") continue;
     const x = queues.get(`${c.place}:${c.tag}`)?.shift();
+    // Office.js does not reach every text box: one made through Word's object model it may not list.
+    if (!x && c.place === "box") { unmanaged.push({ place: "box", id: c.tag.slice(CITE_PREFIX.length), text: c.current }); continue; }
     const at = x && index.get(c.place).get(x);
     if (!x || (c.place !== "header" && at < (last.get(c.place) ?? -1))) { missing++; continue; }
     last.set(c.place, at);

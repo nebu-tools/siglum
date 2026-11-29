@@ -189,9 +189,11 @@ async function prepareBibliographies(context, bibs) {
     for (const { b, cc, ps, style } of all) {
       if (cc.isNullObject) continue;
       // Word can drop the whole control when its last paragraph is deleted
-      // (seen before a section break): then the bibliography is written whole.
-      const dropsLast = b.hunks?.some((h) => h.at + h.remove === ps.items.length && h.remove > h.insert.length);
-      if (!b.hunks || ps.items.length !== b.paragraphs || dropsLast) {
+      // (seen before a section break), so trailing paragraphs go as one
+      // range that ends before the last paragraph mark. With none to keep in
+      // front of them, the bibliography is written whole.
+      const dropsAll = b.hunks?.some((h) => h.at + h.remove === ps.items.length && h.at + Math.min(h.remove, h.insert.length) === 0);
+      if (!b.hunks || ps.items.length !== b.paragraphs || dropsAll) {
         cc.getRange("Content").insertOoxml(entriesOoxml(b.entries, style), "Replace");
         continue;
       }
@@ -211,7 +213,13 @@ async function prepareBibliographies(context, bibs) {
         if (after === ps.items.length - 1) extra.forEach(add("End"));
         else if (after < 0) [...extra].reverse().forEach(add("Start"));
         else [...extra].reverse().forEach(add("After"));
-        for (let t = h.at + keep; t < h.at + h.remove; t++) ps.items[t].delete();
+        const from = h.at + keep;
+        const to = h.at + h.remove;
+        if (to > from && to === ps.items.length) {
+          ps.items[from - 1].getRange("Content").getRange("End").expandTo(ps.items[to - 1].getRange("Content").getRange("End")).delete();
+        } else {
+          for (let t = from; t < to; t++) ps.items[t].delete();
+        }
       }
     }
   };
