@@ -289,12 +289,10 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
   const { locale } = store.settings;
   const opts = { locale, bibEmpty: documentText(locale).bibEmpty };
   const planFrom = (r) => plan(r.controls, store, session.renderer, { ...opts, elsewhere: r.unmanaged.map((u) => u.id) });
+  // Stored entries of citations in comments and in text boxes Word does not
+  // list are kept from the last OOXML read; readControls reads it again when
+  // a comment comes or goes.
   let p = planFrom(read);
-  if (!read.ooxml && p.store && Object.keys(p.store.citations).length < Object.keys(store.citations).length) {
-    // Before stored citations go, the OOXML says what is left in comments and text boxes.
-    read = await readControls(context, session, { force: true, lists: read.lists });
-    p = planFrom(read);
-  }
   const freshIds = new Set(fresh.map((id) => idKey(id)));
   if (freshIds.size && !read.ooxml && ![...freshIds].every((id) => read.items.some((x) => x.id === id))) {
     // A citation just added where the lists do not reach, as in a text box.

@@ -448,8 +448,11 @@ export function rewriteCitationTexts(ooxml, jobs, { parts } = {}) {
     edits.push({ start: cBodyStart + rStart, end: cBodyStart + rEnd + `</${P}:r>`.length, xml: runs.map((run) => runXml(run, P)).join("") });
     applied.push(tag);
   }
-  edits.sort((a, b) => b.start - a.start);
-  let xml = ooxml;
-  for (const e of edits) xml = xml.slice(0, e.start) + e.xml + xml.slice(e.end);
-  return { xml, applied, skipped };
+  // One pass over the package: a slice per edit would copy it once per citation.
+  edits.sort((a, b) => a.start - b.start);
+  const pieces = [];
+  let at = 0;
+  for (const e of edits) { pieces.push(ooxml.slice(at, e.start), e.xml); at = e.end; }
+  pieces.push(ooxml.slice(at));
+  return { xml: pieces.join(""), applied, skipped };
 }
