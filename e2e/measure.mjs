@@ -17,10 +17,11 @@ import path from "node:path";
 import { dist, build, requireWindows, inWord, writeDocx, addPane, idFor, stop } from "./rig.mjs";
 import { generate } from "./generate.mjs";
 
+// Each size also cites in footnotes, endnotes, text boxes and one header per section.
 const SIZES = {
-  small: { pages: 20, citations: 100, bibs: 1, refs: 50 },
-  medium: { pages: 150, citations: 1000, bibs: 3, refs: 500 },
-  large: { pages: 500, citations: 4000, bibs: 6, refs: 2000 },
+  small: { pages: 20, citations: 100, bibs: 1, refs: 50, footnotes: 12, endnotes: 3, boxes: 1, headers: true },
+  medium: { pages: 150, citations: 1000, bibs: 3, refs: 500, footnotes: 120, endnotes: 25, boxes: 12, headers: true },
+  large: { pages: 500, citations: 4000, bibs: 6, refs: 2000, footnotes: 500, endnotes: 100, boxes: 50, headers: true },
 };
 
 const argv = process.argv.slice(2);
@@ -37,7 +38,7 @@ build();
 const fmt = (v) => (v == null ? "" : String(v));
 try {
   for (const [size, spec] of runs) {
-    console.log(`\n== ${size}: ${spec.pages} pages, ${spec.citations} citations, ${spec.bibs} bibliographies, ${spec.refs} sources`);
+    console.log(`\n== ${size}: ${spec.pages} pages, ${spec.citations} citations, ${spec.bibs} bibliographies, ${spec.refs} sources, ${spec.footnotes ?? 0} in footnotes, ${spec.endnotes ?? 0} in endnotes, ${spec.boxes ?? 0} in text boxes${spec.headers ? ", one in each header" : ""}`);
     const g = generate(spec);
     const docx = path.join(dist, `measure-${size}-in.docx`);
     writeDocx(addPane(g.parts, idFor("measure.html")), docx);

@@ -188,7 +188,10 @@ async function prepareBibliographies(context, bibs) {
   return () => {
     for (const { b, cc, ps, style } of all) {
       if (cc.isNullObject) continue;
-      if (!b.hunks || ps.items.length !== b.paragraphs) {
+      // Word can drop the whole control when its last paragraph is deleted
+      // (seen before a section break): then the bibliography is written whole.
+      const dropsLast = b.hunks?.some((h) => h.at + h.remove === ps.items.length && h.remove > h.insert.length);
+      if (!b.hunks || ps.items.length !== b.paragraphs || dropsLast) {
         cc.getRange("Content").insertOoxml(entriesOoxml(b.entries, style), "Replace");
         continue;
       }
@@ -297,6 +300,7 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
   const total = rest.length;
   // Whether the body write ran: the e2e suite asserts on it.
   let fast = false;
+  let fastWhy = null;
   if (total || bibs.length || p.removes.length) {
     if (fastEligible({ tracked, bibs: bibs.length, removes: p.removes.length, cites: total, withOthers: true })) {
       // Bibliographies and leftovers go first through the existing path, so
@@ -311,6 +315,7 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
       const out = await fastCites(context, session, items, controls, p.citations, rest);
       rest = out.left;
       fast = out.wrote;
+      fastWhy = out.why ?? null;
     } else {
       await writeUntracked(context, () => {
         for (const i of p.removes) ccs[i].delete(false);
@@ -325,7 +330,7 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
   if (removed.size) session.order = session.order.filter((o) => ![...removed].some((x) => x.story === o.story && x.id === o.id));
   const left = Object.fromEntries(Object.entries(read.lists.lists).map(([s, xs]) => [s, xs.filter((x) => !removed.has(x))]));
   const signature = signatureOfLists(left);
-  const result = { ...p, store: p.store ?? store, signature, fast, unmanaged: read.unmanaged };
+  const result = { ...p, store: p.store ?? store, signature, fast, fastWhy, unmanaged: read.unmanaged };
   if (rest.length) {
     // The first batch runs here, before the queue sees the plan: a failure
     // leaves the work untouched for the queue's batches, which plan again
@@ -562,10 +567,14 @@ export async function locateMarkers(context, session = { reach: { stories: false
   const doc = context.document;
   const bodies = [doc.body];
   if (reachesStories(session)) {
-    bodies.push(doc.getFootnoteBody(), doc.getEndnoteBody());
+    // Word refuses the notes' body of a document without notes: count them first.
+    const notes = [doc.body.footnotes, doc.body.endnotes];
+    for (const n of notes) n.load("items");
     const sections = doc.sections;
     sections.load("items");
     await context.sync();
+    if (notes[0].items.length) bodies.push(doc.getFootnoteBody());
+    if (notes[1].items.length) bodies.push(doc.getEndnoteBody());
     for (const sec of sections.items) for (const kind of ["Primary", "FirstPage", "EvenPages"]) bodies.push(sec.getHeader(kind), sec.getFooter(kind));
   }
   const probes = bodies.map((b) => { const r = b.search("@", { matchCase: true }); r.load("items"); return r; });

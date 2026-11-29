@@ -79,7 +79,7 @@ function context(n, { mode = "Off", tracked = 0, bookmark = "", corrupt = null, 
       changeTrackingMode: mode,
       load() {},
       get contentControls() { return { items: [], load() {}, getByTag() { return { items: [], load() {} }; } }; },
-      getFootnoteBody: () => none,
+      getFootnoteBody: () => { throw new Error("ItemNotFound"); },
       getEndnoteBody: () => none,
       sections: { items: [], load() {} },
       get customXmlParts() {
@@ -109,6 +109,9 @@ function context(n, { mode = "Off", tracked = 0, bookmark = "", corrupt = null, 
         return { parentContentControlOrNullObject: host };
       },
       body: {
+        footnotes: { items: [], load() {} },
+        endnotes: { items: [], load() {} },
+        getComments() { return { items: [], load() {} }; },
         contentControls: {
           get items() { return items.filter((_, i) => !gone[i]); },
           load() {},

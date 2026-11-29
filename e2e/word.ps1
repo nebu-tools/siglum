@@ -12,7 +12,8 @@
 # -Pages, the page count.
 #
 # It touches only the Word process it starts, found by its process id from a
-# window of the application it created, and the one registry value it sets.
+# window of the application it created, the one registry value it sets, and
+# Word's user name and initials, which it sets to "Author A" and puts back.
 # Any pre-existing registry value of the same name is restored with its
 # original type and content at the end; otherwise the value is removed, along
 # with the entry Word makes under "Reading Locations" for the document. If Word
@@ -37,6 +38,9 @@ $doc = $null
 $blank = $null
 $mine = $null
 $end = $null
+$priorUser = $null
+$userPath = 'Software\Microsoft\Office\Common\UserInfo'
+$userValues = @('UserName', 'UserInitials', 'UseLocal')
 $info = [ordered]@{}
 $proc = $null
 function Sample { if ($proc) { $proc.Refresh(); $info.peakWorkingSetMB = [math]::Round($proc.PeakWorkingSet64 / 1MB); $info.privateMB = [math]::Round($proc.PrivateMemorySize64 / 1MB) } }
@@ -61,6 +65,16 @@ try {
   New-ItemProperty -Path $key -Name $AddinId -Value "$Dir\manifest.xml" -PropertyType String -Force | Out-Null
   $wroteReg = $true
 
+  # Word's user name, initials and whether it uses them, as the registry holds them.
+  $priorUser = @{}
+  $rk = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($userPath, $false)
+  if ($rk) {
+    try {
+      foreach ($n in $userValues) {
+        if ($rk.GetValueNames() -contains $n) { $priorUser[$n] = @($rk.GetValue($n, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames), $rk.GetValueKind($n)) }
+      }
+    } finally { $rk.Close() }
+  }
   $before = @(Get-Process WINWORD -ErrorAction SilentlyContinue | ForEach-Object Id)
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $word = New-Object -ComObject Word.Application
@@ -106,6 +120,11 @@ try {
 
   $info.version = $word.Version
   $info.build = $word.Build
+  # Tracked changes and comments carry the author's name: the test documents
+  # say "Author A". Word keeps the name in the registry, so it goes back below.
+  $word.Options.UseLocalUserInfo = $true
+  $word.UserName = 'Author A'
+  $word.UserInitials = 'AA'
   $word.Visible = $true
   $word.DisplayAlerts = 0
   $sw.Restart()
@@ -167,6 +186,18 @@ try {
       if ($doc) { try { $doc.Close([ref]0) } catch { } }
       if ($blank) { try { $blank.Close([ref]0) } catch { } }
       try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($word) } catch { }
+    }
+  } catch { }
+  # After Word has quit, so that it cannot write them again.
+  try {
+    if ($priorUser) {
+      $rk = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($userPath)
+      try {
+        foreach ($n in $userValues) {
+          if ($priorUser.ContainsKey($n)) { $rk.SetValue($n, $priorUser[$n][0], $priorUser[$n][1]) }
+          elseif ($rk.GetValueNames() -contains $n) { $rk.DeleteValue($n) }
+        }
+      } finally { $rk.Close() }
     }
   } catch { }
   try {

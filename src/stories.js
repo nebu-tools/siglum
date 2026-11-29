@@ -32,25 +32,33 @@ export function reachesStories(session) {
  * Bibliographies count only in the body. `boxTags` are the tags of the text
  * boxes' controls: Office.js lists those only by tag. With `texts` the texts
  * are loaded too, and `tracked` says whether any story holds tracked changes.
- * Three syncs.
+ * `comments` names the document's comments, whose controls only the OOXML
+ * shows. Three syncs, two without texts.
  */
 export async function readLists(context, session, { texts = true, boxTags = [] } = {}) {
   const doc = context.document;
   const props = texts ? PROPS : TAGS;
   const reach = reachesStories(session);
-  const bodies = { body: doc.body };
-  if (reach) {
-    bodies.footnote = doc.getFootnoteBody();
-    bodies.endnote = doc.getEndnoteBody();
-  }
-  const colls = Object.fromEntries(Object.entries(bodies).map(([s, b]) => {
-    const c = b.contentControls;
-    c.load(props);
-    return [s, c];
-  }));
+  const body = doc.body.contentControls;
+  body.load(props);
+  // Word refuses the notes' body of a document without notes: count them first.
+  const notes = reach ? { footnote: doc.body.footnotes, endnote: doc.body.endnotes } : {};
+  for (const n of Object.values(notes)) n.load("items");
   const sections = doc.sections;
-  if (reach) sections.load("items");
+  const comments = reach ? doc.body.getComments() : null;
+  if (reach) {
+    sections.load("items");
+    comments.load("items/id");
+  }
   await context.sync();
+  const bodies = { body: doc.body };
+  const colls = { body };
+  for (const [story, n] of Object.entries(notes)) {
+    if (!n.items.length) continue;
+    bodies[story] = story === "footnote" ? doc.getFootnoteBody() : doc.getEndnoteBody();
+    colls[story] = bodies[story].contentControls;
+    colls[story].load(props);
+  }
   const headerBodies = [];
   const headerColls = [];
   if (reach) {
@@ -66,12 +74,13 @@ export async function readLists(context, session, { texts = true, boxTags = [] }
     });
   }
   const boxColls = reach ? byTags(context, boxTags, props) : [];
-  if (headerColls.length || boxColls.length) await context.sync();
+  if (reach) await context.sync();
 
-  const lists = {};
+  const make = (cc, story, extra) => item(cc, story, extra, texts);
+  const lists = { body: [], footnote: [], endnote: [] };
   const seen = new Set();
   for (const [story, c] of Object.entries(colls)) {
-    lists[story] = c.items.filter((cc) => (story === "body" ? isOurs(cc) : isCite(cc))).map((cc) => item(cc, story));
+    lists[story] = c.items.filter((cc) => (story === "body" ? isOurs(cc) : isCite(cc))).map((cc) => make(cc, story));
     for (const x of lists[story]) seen.add(x.id);
   }
   lists.header = [];
@@ -80,10 +89,10 @@ export async function readLists(context, session, { texts = true, boxTags = [] }
       // A linked header is the same story as the one it follows.
       if (!isCite(cc) || seen.has(idKey(cc.id))) continue;
       seen.add(idKey(cc.id));
-      lists.header.push(item(cc, "header", { section }));
+      lists.header.push(make(cc, "header", { section }));
     }
   }
-  lists.box = boxItems(boxColls, seen);
+  lists.box = boxItems(boxColls, seen, texts);
 
   let tracked = false;
   if (texts) {
@@ -100,7 +109,7 @@ export async function readLists(context, session, { texts = true, boxTags = [] }
       // Word cannot list a document's tracked changes when one of them is a move.
     }
   }
-  return { lists, tracked, reach };
+  return { lists, tracked, reach, comments: comments ? comments.items.map((c) => c.id).join("|") : "" };
 }
 
 // Office.js lists a text box's controls only by tag, from all stories at once.
@@ -111,15 +120,17 @@ function byTags(context, tags, props) {
     return c;
   });
 }
-const item = (cc, story, extra = {}) => ({ cc, story, id: idKey(cc.id), tag: cc.tag, title: cc.title, text: cc.text, placeholderText: cc.placeholderText, ...extra });
+const item = (cc, story, extra = {}, texts = true) => ({
+  cc, story, id: idKey(cc.id), tag: cc.tag, title: cc.title, ...(texts ? { text: cc.text, placeholderText: cc.placeholderText } : {}), ...extra,
+});
 // The text boxes' controls among those found by tag: the ones no other story lists.
-function boxItems(colls, seen) {
+function boxItems(colls, seen, texts = true) {
   const out = [];
   for (const c of colls) {
     for (const cc of c.items) {
       if (seen.has(idKey(cc.id))) continue;
       seen.add(idKey(cc.id));
-      out.push(item(cc, "box"));
+      out.push(item(cc, "box", {}, texts));
     }
   }
   return out;
@@ -128,18 +139,26 @@ function boxItems(colls, seen) {
 /** The order of the tags in the body and the notes, to notice deletions and pastes. */
 export const signatureOf = (lists) => ["body", "footnote", "endnote"].map((s) => (lists[s] ?? []).map((x) => x.tag).join("|")).join("||");
 
-/** The signature of the document as it is now, in one sync. */
+/** The signature of the document as it is now: one sync, two when it has notes. */
 export async function signature(context, session) {
   const doc = context.document;
-  const colls = [doc.body.contentControls];
-  if (reachesStories(session)) colls.push(doc.getFootnoteBody().contentControls, doc.getEndnoteBody().contentControls);
-  for (const c of colls) c.load("items/tag");
+  const body = doc.body.contentControls;
+  body.load("items/tag");
+  const reach = reachesStories(session);
+  const notes = reach ? [doc.body.footnotes, doc.body.endnotes] : [];
+  for (const n of notes) n.load("items");
   await context.sync();
-  const [body, footnote = { items: [] }, endnote = { items: [] }] = colls;
+  const colls = notes.map((n, i) => {
+    if (!n.items.length) return null;
+    const c = (i ? doc.getEndnoteBody() : doc.getFootnoteBody()).contentControls;
+    c.load("items/tag");
+    return c;
+  });
+  if (colls.some(Boolean)) await context.sync();
   return signatureOf({
     body: body.items.filter(isOurs),
-    footnote: footnote.items.filter(isCite),
-    endnote: endnote.items.filter(isCite),
+    footnote: colls[0]?.items.filter(isCite) ?? [],
+    endnote: colls[1]?.items.filter(isCite) ?? [],
   });
 }
 
@@ -172,7 +191,8 @@ export async function readControls(context, session, { force = false, lists: giv
   const { lists, tracked, reach } = read;
   const unmanaged = reach ? [] : await outside(context, lists);
   let order = null;
-  if (!force && !tracked) {
+  // A comment added or removed since the last OOXML read may hold a citation.
+  if (!force && !tracked && read.comments === (session.comments ?? "")) {
     order = followOrder(known, Object.fromEntries(STORIES.map((s) => [s, (lists[s] ?? []).map((x) => x.id)])));
     // A citation that reads empty may be a tracked deletion that Word does not list, as in a text box.
     if (order && STORIES.some((s) => s !== "body" && (lists[s] ?? []).some((x) => !shown(x)))) order = null;
@@ -184,11 +204,14 @@ export async function readControls(context, session, { force = false, lists: giv
     const byId = new Map(STORIES.flatMap((s) => (lists[s] ?? []).map((x) => [`${s}:${x.id}`, x])));
     items = order.map((o) => byId.get(`${o.story}:${o.id}`));
     texts = items.map((x) => ({ current: shown(x), original: shown(x) }));
+    unmanaged.push(...(session.inComments ?? []));
   } else {
     const full = await readOoxml(context, read);
     items = full.items;
     texts = full.texts;
     unmanaged.push(...full.unmanaged);
+    session.comments = read.comments;
+    session.inComments = full.unmanaged.filter((u) => u.place === "comment");
     ooxml = true;
   }
   session.order = items.map((x) => ({ story: x.story, id: x.id, tag: x.tag }));
@@ -216,7 +239,7 @@ async function readOoxml(context, read) {
   if (read.reach && boxTags.some((t) => !listed.has(t))) {
     const colls = byTags(context, boxTags, PROPS);
     await context.sync();
-    lists.box = boxItems(colls, new Set(STORIES.filter((s) => s !== "box").flatMap((s) => (lists[s] ?? []).map((x) => x.id))));
+    lists.box = boxItems(colls, new Set(STORIES.filter((s) => s !== "box").flatMap((s) => (lists[s] ?? []).map((x) => x.id))), true);
   }
   const unmanaged = comments.filter(isCite).map((c) => ({ place: "comment", id: c.tag.slice(CITE_PREFIX.length), text: c.current }));
   const queues = new Map();

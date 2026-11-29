@@ -35,10 +35,13 @@ function context(controls, { tracked = 0, ooxml, raw, failSyncAt = [], boxes = [
       load() {},
       get customXmlParts() { writes.push(["customXmlParts"]); return {}; },
       get contentControls() { writes.push(["document.contentControls"]); return { items, load() {}, getByTag(tag) { return { items: boxes.filter((b) => b.tag === tag), load() {} }; } }; },
-      getFootnoteBody: () => none,
+      getFootnoteBody: () => { throw new Error("ItemNotFound"); },
       getEndnoteBody: () => none,
       sections: { items: [], load() {} },
       body: {
+        footnotes: { items: [], load() {} },
+        endnotes: { items: [], load() {} },
+        getComments() { return { items: [], load() {} }; },
         contentControls: { items, load() {}, getByIdOrNullObject() { return { isNullObject: true, load() {} }; } },
         getTrackedChanges() {
           asked.push("trackedChanges");
@@ -146,7 +149,7 @@ test("a failing first batch leaves the work for the queue instead of throwing th
   // Two citations the store knows, one of them stale: the plan writes one
   // batch, and Word fails its sync.
   const near = { sources: { a: { id: "a" }, b: { id: "b" } }, citations: { 1: [{ id: "a" }], 2: [{ id: "b" }] }, settings: { locale: "en-US" } };
-  const { ctx } = context([{ tag: t(1), text: "[9]" }, { tag: t(2), text: "[2]" }], { failSyncAt: [6] });
+  const { ctx } = context([{ tag: t(1), text: "[9]" }, { tag: t(2), text: "[2]" }], { failSyncAt: [7] });
   const session = { renderer, locale: "en-US" };
   const r = await refresh(ctx, session, { store: near });
   // The plan stands, with the whole batch still to write: the queue's

@@ -43,20 +43,30 @@ function partOf(ooxml, name) {
 }
 
 /**
- * Whether a section takes a header or footer from the section before it.
- * Word then turns the linked header into a copy of its own when the body is
- * written whole, and repeats the text boxes' controls; so the fast path stays
- * off. A section links whatever kind its own properties do not name.
+ * Whether a section takes a header or footer that holds a content control
+ * from the section before it. Word then turns the linked header into a copy
+ * of its own when the body is written whole, and repeats the text boxes'
+ * controls; so the fast path stays off. A section links every kind its own
+ * properties do not name. Word gives the first section empty headers and
+ * footers of every kind, and linking those is harmless.
  */
 export function linksHeaders(ooxml) {
   const main = partOf(ooxml, "/word/document.xml") ?? ooxml;
-  const kinds = [];
+  const rels = new Map([...(partOf(ooxml, "/word/_rels/document.xml.rels") ?? "").matchAll(/<Relationship\b[^>]*>/g)]
+    .map((m) => [/\bId="([^"]*)"/.exec(m[0])?.[1], /\bTarget="([^"]*)"/.exec(m[0])?.[1]]));
+  const holdsControl = (rid) => {
+    const target = rels.get(rid);
+    return Boolean(target && /<[\w.-]+:sdt\b/.test(partOf(ooxml, "/word/" + target.replace(/^\/?(word\/)?/, "")) ?? ""));
+  };
+  const inherited = new Map(); // kind → r:id of the last section that named it
+  let first = true;
   for (const m of main.matchAll(/<([\w.-]+):sectPr\b[^>]*>([\s\S]*?)<\/\1:sectPr>/g)) {
-    kinds.push(new Set([...m[2].matchAll(/<[\w.-]+:(header|footer)Reference\b[^>]*?[\w.-]+:type="(\w+)"/g)].map((r) => `${r[1]}:${r[2]}`)));
+    const own = new Map([...m[2].matchAll(/<[\w.-]+:(header|footer)Reference\b([^>]*)>/g)].map((r) => [`${r[1]}:${/:type="(\w+)"/.exec(r[2])?.[1]}`, /:id="([^"]*)"/.exec(r[2])?.[1]]));
+    if (!first) for (const [kind, rid] of inherited) if (!own.has(kind) && holdsControl(rid)) return true;
+    for (const [kind, rid] of own) inherited.set(kind, rid);
+    first = false;
   }
-  if (kinds.length < 2) return false;
-  const all = new Set(kinds.flatMap((k) => [...k]));
-  return kinds.some((k) => k.size !== all.size);
+  return false;
 }
 
 // The stories whose citations one body write rewrites: the body's package
@@ -72,22 +82,24 @@ const WHOLE = new Set(["body", "footnote", "endnote", "box"]);
  * the citations that still need the per-control path, and whether the body
  * write ran. `left` is all of `rest` when the fast path does not apply or its
  * write fails, and the mismatches and the headers' citations when it ran.
- * Never throws: the per-control path below writes what is left.
+ * `why` says why the write did not run. Never throws: the per-control path
+ * below writes what is left.
  */
 export async function fastCites(context, session, items, controls, planned, rest) {
-  const fallback = { left: rest, wrote: false };
+  const fallback = (why) => ({ left: rest, wrote: false, why });
   try {
     const doc = context.document;
     doc.load("changeTrackingMode");
     await context.sync();
-    if (doc.changeTrackingMode !== "Off") return fallback;
+    if (doc.changeTrackingMode !== "Off") return fallback("tracking");
     const oo = doc.body.getOoxml();
     await context.sync();
-    if (bookmarkNames(oo.value).some(personBookmark) || linksHeaders(oo.value)) return fallback;
+    if (bookmarkNames(oo.value).some(personBookmark)) return fallback("bookmark");
+    if (linksHeaders(oo.value)) return fallback("linked header");
     const whole = rest.filter((c) => WHOLE.has(c.story));
     const rewrites = new Map(whole.map((c) => [c.tag, c.runs]));
     const { xml, applied, skipped } = rewriteCitationTexts(oo.value, rewrites, { parts: ["/word/document.xml", "/word/footnotes.xml", "/word/endnotes.xml"] });
-    if (skipped.length || applied.length !== whole.length) return fallback;
+    if (skipped.length || applied.length !== whole.length) return fallback(`skipped ${skipped.length}: ${[...new Set(skipped.map((x) => x.reason))].join(", ")}`);
     doc.body.insertOoxml(xml, "Replace");
     await context.sync();
     // Every citation the plan writes, including the fresh ones already
@@ -101,6 +113,6 @@ export async function fastCites(context, session, items, controls, planned, rest
     return { left, wrote: true };
   } catch (e) {
     console.error(e);
-    return fallback;
+    return fallback(String(e?.message ?? e));
   }
 }

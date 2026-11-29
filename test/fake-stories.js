@@ -113,6 +113,10 @@ export function fakeStories(entries, { tracked = {}, failInsert = false, mode = 
     return t;
   };
   const story = (name) => ({ get contentControls() { return collection((c) => c.story === name); }, getTrackedChanges: trackedOf(name) });
+  const notesOf = (kind) => {
+    const n = { load() { later(() => { n.items = [...new Set(live().filter((c) => c.story === kind).map((c) => c.note))].map(() => ({})); }); } };
+    return n;
+  };
   const sectionCount = () => Math.max(1, ...live().map((c) => c.section + 1));
   const headerOf = (s, kind) => ({
     // A linked header shows the first section's.
@@ -128,6 +132,9 @@ export function fakeStories(entries, { tracked = {}, failInsert = false, mode = 
       load() {},
       body: {
         ...story("body"),
+        get footnotes() { return notesOf("footnote"); },
+        get endnotes() { return notesOf("endnote"); },
+        getComments() { const c = { load() { later(() => { c.items = live().filter((x) => x.story === "comment").map((x) => ({ id: String(x.id) })); }); } }; return c; },
         getOoxml() { doc.asked.push("ooxml"); doc.ooxmlReads++; const x = {}; later(() => { x.value = ooxml(); }); return x; },
         insertOoxml(xml) {
           doc.inserted.push(xml);

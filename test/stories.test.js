@@ -264,11 +264,14 @@ test("one body write renumbers the body, the notes and the text boxes; headers a
   assert.deepEqual(doc.writes.filter((w) => w[0] === "insertText").map((w) => w[1]), ["header"]);
 });
 
-test("a section that links its header to the one before keeps the fast path off", () => {
-  const sect = (refs) => `<w:sectPr>${refs.map((x) => `<w:headerReference w:type="${x}" r:id="r${x}"/>`).join("")}</w:sectPr>`;
-  const doc = (...s) => `<w:document><w:body><w:p><w:pPr>${s[0]}</w:pPr></w:p>${s[1]}</w:body></w:document>`;
-  assert.equal(linksHeaders(doc(sect(["default"]), sect(["default"]))), false);
-  assert.equal(linksHeaders(doc(sect(["default"]), sect([]))), true);
-  assert.equal(linksHeaders(doc(sect(["default", "first"]), sect(["default"]))), true);
-  assert.equal(linksHeaders(doc(sect([]), sect([]))), false);
+test("a section that links a header holding a control keeps the fast path off; linking an empty one does not", () => {
+  const sect = (refs) => `<w:sectPr>${refs.map((x) => `<w:headerReference w:type="${x.split(":")[0]}" r:id="${x.split(":")[1]}"/>`).join("")}</w:sectPr>`;
+  const part = (name, x) => `<pkg:part pkg:name="${name}"><pkg:xmlData>${x}</pkg:xmlData></pkg:part>`;
+  const pack = (...s) => `<pkg:package>${part("/word/document.xml", `<w:document><w:body><w:p><w:pPr>${s[0]}</w:pPr></w:p>${s[1]}</w:body></w:document>`)}`
+    + part("/word/_rels/document.xml.rels", '<Relationships><Relationship Id="h1" Target="header1.xml"/><Relationship Id="h2" Target="header2.xml"/><Relationship Id="e1" Target="header3.xml"/></Relationships>')
+    + part("/word/header1.xml", "<w:hdr><w:p><w:sdt><w:sdtPr/></w:sdt></w:p></w:hdr>") + part("/word/header2.xml", "<w:hdr/>") + part("/word/header3.xml", "<w:hdr><w:p/></w:hdr>") + "</pkg:package>";
+  assert.equal(linksHeaders(pack(sect(["default:h1"]), sect(["default:h2"]))), false);
+  assert.equal(linksHeaders(pack(sect(["default:h1"]), sect([]))), true);
+  assert.equal(linksHeaders(pack(sect(["default:h1", "even:e1"]), sect(["default:h2"]))), false);
+  assert.equal(linksHeaders(pack(sect([]), sect([]))), false);
 });
