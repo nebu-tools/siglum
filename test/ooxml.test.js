@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { controlTexts, paragraphStyle, OoxmlError, bookmarkNames, rewriteCitationTexts } from "../src/ooxml.js";
+import { documentControls, paragraphStyle, OoxmlError, bookmarkNames, rewriteCitationTexts } from "../src/ooxml.js";
 import { W, markup, pkg, bodyPackage } from "./ooxml-fixtures.js";
 
 const { sdt, r, p, del, ins, pDeletedMark } = markup();
+const controlTexts = (x) => documentControls(x).controls;
 const texts = (x) => controlTexts(bodyPackage(x)).map((c) => [c.tag, c.current, c.original]);
 const unreadable = (fn) => assert.throws(fn, (e) => e instanceof OoxmlError && e.key === "error.ooxml");
 
@@ -61,9 +62,10 @@ test("a bibliography's paragraphs end in \\r, a tab is \\t, field codes and tab 
   assert.deepEqual(texts(sdt("bib", para(`${r("1.")}<w:r><w:tab/></w:r>${r("A &amp; B")}`) + para(field))), [["bib", "1.\tA & B\rtoday\r", "1.\tA & B\rtoday\r"]]);
 });
 
-test("controls in text boxes are left out, as body.contentControls leaves them out", () => {
+test("a control in a text box is read once, at the box's anchor, and the fallback is left out", () => {
   const boxed = `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor><a:graphic><a:graphicData><wps:wsp><wps:txbx><w:txbxContent>${p(sdt("tb", r("[?]")))}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>${p(sdt("tb", r("[?]")))}</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>`;
-  assert.deepEqual(texts(p(`${sdt("a", r("[1]"))}${boxed}${sdt("b", r("[2]"))}`)), [["a", "[1]", "[1]"], ["b", "[2]", "[2]"]]);
+  const read = controlTexts(bodyPackage(p(`${sdt("a", r("[1]"))}${boxed}${sdt("b", r("[2]"))}`)));
+  assert.deepEqual(read.map((c) => [c.tag, c.place, c.current]), [["a", "body", "[1]"], ["tb", "box", "[?]"], ["b", "body", "[2]"]]);
 });
 
 test("a comment that holds <w:del> is no deletion", () => {
@@ -93,7 +95,7 @@ test("another prefix for Word's namespace, on the root and redeclared on an inne
   assert.deepEqual(controlTexts(pkg(qualified)).map((c) => [c.tag, c.current, c.original]), [["d", "[4]", "[4]"]]);
 });
 
-test("only the main document part is read; a large binary part beside it costs no wrong reads", () => {
+test("a header part that no section names is not read into the order; a large binary part beside it costs no wrong reads", () => {
   const binary = "iVBORw0KGgo" + "A".repeat(8 * 1024 * 1024);
   const header = `<pkg:xmlData><w:hdr xmlns:w="${W}">${p(sdt("in-header", r("[9]")))}</w:hdr></pkg:xmlData>`;
   const xml = pkg(markup().document(p(sdt("a", r("[1]")))), [
@@ -185,4 +187,59 @@ test("a control off in a text box is rewritten by tag like any other", () => {
   const before = bodyPackage(p(sdt("a", r("[1]")) + boxed));
   const { applied, skipped } = rewriteCitationTexts(before, new Map([["b", [{ text: "[2]" }]]]));
   assert.deepEqual([applied, skipped], [["b"], []]);
+});
+
+// ---- notes, headers, comments --------------------------------------------------
+
+const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const part = (name, kind, root, x) => [name, `application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml`, `<pkg:xmlData><w:${root} xmlns:w="${W}" xmlns:r="${REL}">${x}</w:${root}></pkg:xmlData>`];
+const rels = (list) => ["/word/_rels/document.xml.rels", "application/vnd.openxmlformats-package.relationships+xml", `<pkg:xmlData><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.map(([id, target]) => `<Relationship Id="${id}" Type="${REL}/header" Target="${target}"/>`).join("")}</Relationships></pkg:xmlData>`];
+const ref = (kind, id) => `<w:r><w:${kind}Reference w:id="${id}"/></w:r>`;
+const note = (kind, id, x) => `<w:${kind} w:id="${id}">${p(`<w:r><w:${kind}Ref/></w:r>` + x)}</w:${kind}>`;
+const sect = (rid) => `<w:sectPr>${rid ? `<w:headerReference w:type="default" r:id="${rid}"/>` : ""}</w:sectPr>`;
+const doc = (body) => `<w:document xmlns:w="${W}" xmlns:r="${REL}"><w:body>${body}</w:body></w:document>`;
+const order = (xml) => documentControls(xml).controls.map((c) => `${c.place}:${c.tag}=${c.current}`);
+
+test("a note's controls come at its reference mark, several in the note's order", () => {
+  const xml = pkg(doc(p(sdt("a", r("[1]")) + ref("footnote", 2) + sdt("b", r("[2]")) + ref("endnote", 1)) + p(ref("footnote", 1)) + sect()), [
+    part("/word/footnotes.xml", "footnotes", "footnotes", note("footnote", -1, "") + note("footnote", 1, sdt("f1", r("[9]"))) + note("footnote", 2, sdt("f2a", r("[3]")) + r(" and ") + sdt("f2b", r("[4]")))),
+    part("/word/endnotes.xml", "endnotes", "endnotes", note("endnote", 1, sdt("e1", r("[5]")))),
+  ]);
+  assert.deepEqual(order(xml), ["body:a=[1]", "footnote:f2a=[3]", "footnote:f2b=[4]", "body:b=[2]", "endnote:e1=[5]", "footnote:f1=[9]"]);
+});
+
+test("a tracked deletion of a footnote: its citation reads empty now and keeps its text before", () => {
+  const xml = pkg(doc(p(r("x") + `<w:del w:id="1" w:author="A">${ref("footnote", 1)}</w:del>`) + sect()), [
+    part("/word/footnotes.xml", "footnotes", "footnotes", `<w:footnote w:id="1"><w:p><w:del w:id="2" w:author="A"><w:r><w:footnoteRef/></w:r></w:del>${sdt("f", del("[1]"))}</w:p></w:footnote>`),
+  ]);
+  assert.deepEqual(documentControls(xml).controls.map((c) => [c.tag, c.place, c.current, c.original]), [["f", "footnote", "", "[1]"]]);
+});
+
+test("each section's headers come at its start, once, a linked one with the section that defines it", () => {
+  const body = p(sdt("a", r("[1]"))) + p(r(""), sect("rId1")) + p(sdt("b", r("[2]"))) + p(r(""), sect()) + p(sdt("c", r("[3]"))) + sect("rId2");
+  const xml = pkg(doc(body), [
+    rels([["rId1", "header1.xml"], ["rId2", "header2.xml"]]),
+    part("/word/header1.xml", "header", "hdr", p(sdt("h1", r("[4]")))),
+    part("/word/header2.xml", "header", "hdr", p(sdt("h2", r("[5]")))),
+  ]);
+  assert.deepEqual(order(xml), ["header:h1=[4]", "body:a=[1]", "body:b=[2]", "header:h2=[5]", "body:c=[3]"]);
+});
+
+test("a section break in a tracked change of section properties is no section", () => {
+  const xml = pkg(doc(p(sdt("a", r("[1]")), `<w:sectPr><w:sectPrChange w:id="1" w:author="A"><w:sectPr/></w:sectPrChange></w:sectPr>`) + p(sdt("b", r("[2]"))) + sect("rId1")), [
+    rels([["rId1", "header1.xml"]]),
+    part("/word/header1.xml", "header", "hdr", p(sdt("h", r("[3]")))),
+  ]);
+  assert.deepEqual(order(xml), ["body:a=[1]", "header:h=[3]", "body:b=[2]"]);
+});
+
+test("a comment's controls are listed apart and not in the order", () => {
+  const xml = pkg(doc(p(sdt("a", r("[1]"))) + sect()), [part("/word/comments.xml", "comments", "comments", `<w:comment w:id="0">${p(sdt("c", r("[2]")))}</w:comment>`)]);
+  const read = documentControls(xml);
+  assert.deepEqual(read.controls.map((c) => c.tag), ["a"]);
+  assert.deepEqual(read.comments.map((c) => [c.tag, c.place, c.current]), [["c", "comment", "[2]"]]);
+});
+
+test("a control's id comes from its w:id", () => {
+  assert.deepEqual(documentControls(bodyPackage(p(sdt("a", r("[1]"))))).controls.map((c) => c.id), ["1"]);
 });

@@ -5,7 +5,7 @@ import { refresh, readControls, editCitation, citationAtCursor, setStyle, openSt
 import { createRenderer } from "../src/render.js";
 import { UserError } from "../src/messages.js";
 import { fastEligible, FAST_CITES_MIN } from "../src/fast.js";
-import { controlTexts } from "../src/ooxml.js";
+import { documentControls } from "../src/ooxml.js";
 import { CITE_PREFIX, BIB_TAG, NS, storeFromXml } from "../src/model.js";
 import { markup, bodyPackage } from "./ooxml-fixtures.js";
 
@@ -45,6 +45,7 @@ function context(n, { mode = "Off", tracked = 0, bookmark = "", corrupt = null, 
   const parts = [];
   let selected = null;
   let queue = [];
+  const none = { contentControls: { items: [], load() {}, getByIdOrNullObject() { return { isNullObject: true, load() {} }; } }, getTrackedChanges() { return { items: [], load() {} }; } };
   const later = (f) => queue.push(f);
   const gone = [];
   const items = backing.map((_, i) => ({
@@ -77,7 +78,10 @@ function context(n, { mode = "Off", tracked = 0, bookmark = "", corrupt = null, 
     document: {
       changeTrackingMode: mode,
       load() {},
-      get contentControls() { return { items: [], load() {} }; },
+      get contentControls() { return { items: [], load() {}, getByTag() { return { items: [], load() {} }; } }; },
+      getFootnoteBody: () => none,
+      getEndnoteBody: () => none,
+      sections: { items: [], load() {} },
       get customXmlParts() {
         const nsOf = (xml) => /xmlns="([^"]+)"/.exec(xml)?.[1] ?? "";
         return {
@@ -129,7 +133,7 @@ function context(n, { mode = "Off", tracked = 0, bookmark = "", corrupt = null, 
           order.push("body");
           insertedPackages.push(xml);
           if (failInsert) throw new Error("Word is busy");
-          for (const c of controlTexts(xml)) {
+          for (const c of documentControls(xml).controls) {
             const i = items.findIndex((x) => x.tag === c.tag);
             if (i >= 0 && items[i].tag.startsWith(CITE_PREFIX) && c.tag !== corrupt) backing[i] = c.current;
           }
@@ -156,9 +160,9 @@ test("fastEligible: only untracked, cites-only, large renumbers", () => {
 
 test("readControls reports whether tracked changes exist", async () => {
   const plain = context(1);
-  assert.equal((await readControls(plain.ctx)).tracked, false);
+  assert.equal((await readControls(plain.ctx, {})).tracked, false);
   const revved = context(1, { tracked: 1 });
-  assert.equal((await readControls(revved.ctx)).tracked, true);
+  assert.equal((await readControls(revved.ctx, {})).tracked, true);
 });
 
 test("five hundred stale citations go in one body write, verified", async () => {

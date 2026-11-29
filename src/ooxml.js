@@ -36,43 +36,51 @@ export class OoxmlError extends UserError {
 class ParseFailure extends Error {}
 
 /**
- * Parses `xml` and calls `open(node, parent)`, `close(node)` and `text(s)` for
- * the main document part: the content of the package's "/word/document.xml"
- * part, or all of `xml` when its root is a WordprocessingML element. The
- * package's other parts are parsed and checked, but not read; their binary
- * data can be large. A node is saxes's {uri, local, attributes}.
+ * Parses `xml` and calls `handler(name)` for each part of the package; it
+ * returns {open(node, parent), close(node), text(s)} for a part to read, or
+ * null. A bare WordprocessingML root counts as the main part. Parts that are
+ * not read are parsed and checked, but their content is not looked at; their
+ * binary data can be large. A node is saxes's {uri, local, attributes}.
+ * Throws an OoxmlError when the input is not well-formed or has no main part.
  */
-function read(xml, { open = () => {}, close = () => {}, text = () => {} }) {
+function read(xml, handler) {
   const parser = new SaxesParser({ xmlns: true, position: false });
   parser.on("error", (e) => { throw new ParseFailure(e.message); });
   let depth = 0;
-  let from = -1; // the depth below which the main part's elements are; -1 when outside it
-  let main = false; // inside the main part's pkg:part
+  let from = -1; // the depth below which the current part's elements are; -1 when outside one
+  let part = null; // the name of the pkg:part being parsed
+  let reader = null; // its handler, or null
   let found = false;
   const stack = [];
   parser.on("opentag", (node) => {
     depth++;
     if (from >= 0) {
-      open(node, stack[stack.length - 1]);
+      if (reader) reader.open(node, stack[stack.length - 1]);
       stack.push(node);
     } else if (depth === 1) {
-      if (node.uri === W) { from = 0; found = true; open(node, undefined); stack.push(node); }
-      else if (node.uri !== PKG || node.local !== "package") throw new ParseFailure(`unexpected root element ${node.name}`);
+      if (node.uri === W) {
+        from = 0; found = true; reader = handler(MAIN_PART);
+        if (reader) reader.open(node, undefined);
+        stack.push(node);
+      } else if (node.uri !== PKG || node.local !== "package") throw new ParseFailure(`unexpected root element ${node.name}`);
     } else if (depth === 2 && node.uri === PKG && node.local === "part") {
-      main = attr(node, PKG, "name") === MAIN_PART;
-    } else if (depth === 3 && main && node.uri === PKG && node.local === "xmlData") {
-      if (found) throw new ParseFailure(`two parts named ${MAIN_PART}`);
+      part = attr(node, PKG, "name");
+    } else if (depth === 3 && part && node.uri === PKG && node.local === "xmlData") {
+      if (part === MAIN_PART) {
+        if (found) throw new ParseFailure(`two parts named ${MAIN_PART}`);
+        found = true;
+      }
       from = depth;
-      found = true;
+      reader = handler(part);
     }
   });
   parser.on("closetag", (node) => {
-    if (from >= 0 && depth > from) { stack.pop(); close(node); }
-    else if (depth === from) from = -1;
-    else if (depth === 2) main = false;
+    if (from >= 0 && depth > from) { stack.pop(); if (reader) reader.close(node); }
+    else if (depth === from) { from = -1; reader = null; }
+    else if (depth === 2) part = null;
     depth--;
   });
-  const onText = (s) => { if (from >= 0 && depth > from) text(s); };
+  const onText = (s) => { if (reader && from >= 0 && depth > from) reader.text(s); };
   parser.on("text", onText);
   parser.on("cdata", onText);
   try {
@@ -98,24 +106,22 @@ const on = (node) => !["0", "false", "off"].includes(attr(node, W, "val") ?? "1"
 const ONLY_CURRENT = new Set(["ins", "moveTo"]);
 const ONLY_ORIGINAL = new Set(["del", "moveFrom"]);
 // What an open element undoes when it closes.
-const NONE = 0, SDT = 1, SDT_PR = 2, CURRENT = 3, ORIGINAL = 4, PROPS = 5, P = 6, R = 7, TEXT = 8, SKIP = 9;
+const NONE = 0, SDT = 1, SDT_PR = 2, CURRENT = 3, ORIGINAL = 4, PROPS = 5, P = 6, R = 7, TEXT = 8, SKIP = 9, BOX = 10, NOTE = 11, SECT = 12;
+const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const NOTES = { "/word/footnotes.xml": "footnote", "/word/endnotes.xml": "endnote" };
+const HEADER_PART = /^\/word\/(?:header|footer)\d*\.xml$/;
+const COMMENTS_PART = "/word/comments.xml";
+const RELS_PART = "/word/_rels/document.xml.rels";
 
 /**
- * The content controls in the main document part of `ooxml`, in document
- * order, each as {tag, current, original}: its text with tracked changes
- * accepted and with them rejected, "" for both while it shows its
- * placeholder. Paragraphs end in "\r", a tab is "\t" and a line break "\v",
- * as in Word's `text`; a paragraph mark that is a tracked insertion or
- * deletion counts only on its side. Controls in text boxes are left out,
- * because Word's body.contentControls leaves them out too, and so is the
- * fallback of markup-compatibility content, which repeats its first choice.
- *
- * Unlike a control's `text`, this does not depend on how Word shows tracked
- * changes, and unlike getReviewedText it tells a move from a deletion.
- * Throws an OoxmlError when `ooxml` is not well-formed.
+ * Reads the content controls of one part, in its order. `place` is where a
+ * control is: "body", "header", "footnote", "endnote" or "comment"; a control
+ * in a text box of the body is in "box". `emit` gets each control
+ * {tag, id, current, original, place} when it opens, a note reference
+ * {ref: {kind, id}}, and the end of a section {sect: [r:id of its headers
+ * and footers]}; a control in a note also carries `note`, the note's id.
  */
-export function controlTexts(ooxml) {
-  const out = [];
+function controlReader(place, emit) {
   const controls = []; // the controls around the reading position
   const undo = []; // per open element, what its closing undoes
   const paragraphs = []; // per open paragraph, on which side its mark counts: {current, original}
@@ -124,8 +130,12 @@ export function controlTexts(ooxml) {
   let props = 0; // nesting of property elements, whose revision marks are about formatting
   let run = 0; // inside a run, where a tab or a break is text
   let text = 0; // inside w:t or w:delText
-  let skip = 0; // nesting inside a text box or a fallback, which is not read
+  let skip = 0; // nesting inside a fallback, which repeats its first choice and is not read
+  let box = 0; // nesting of text boxes
+  let note = null; // the id of the note being read
   let sdtPr = null; // the control whose properties are being read
+  let sect = null; // the r:ids of the section whose properties are being read
+  let sectHost = null; // the paragraph whose properties hold them: the section ends with it
   const add = (s, toCurrent = !original, toOriginal = !current) => {
     for (const c of controls) {
       if (toCurrent) c.current += s;
@@ -136,11 +146,22 @@ export function controlTexts(ooxml) {
     if (node.uri === MC) return node.local === "Fallback" ? SKIP : NONE;
     if (node.uri !== W) return NONE;
     const name = node.local;
-    if (name === "txbxContent") return SKIP;
+    if (name === "txbxContent") return BOX;
     if (name === "sdt") return SDT;
     if (name === "sdtPr") return SDT_PR;
+    if ((name === "footnote" || name === "endnote") && place === name) return NOTE;
+    if (place === "body" && (name === "footnoteReference" || name === "endnoteReference")) {
+      emit({ ref: { kind: name.slice(0, -9), id: attr(node, W, "id") } });
+      return NONE;
+    }
+    if (place === "body" && name === "sectPr" && !box && parent?.local !== "sectPrChange") return SECT;
+    if (sect && parent?.local === "sectPr" && (name === "headerReference" || name === "footerReference")) {
+      sect.push(attr(node, REL, "id"));
+      return NONE;
+    }
     if (sdtPr && parent?.local === "sdtPr" && parent.uri === W) {
       if (name === "tag") sdtPr.tag = attr(node, W, "val") ?? "";
+      else if (name === "id") sdtPr.id = attr(node, W, "val") ?? null;
       else if (name === "showingPlcHdr") sdtPr.placeholder = on(node);
     }
     if (ONLY_CURRENT.has(name) || ONLY_ORIGINAL.has(name)) {
@@ -164,15 +185,16 @@ export function controlTexts(ooxml) {
     }
     return NONE;
   };
-  read(ooxml, {
+  return {
     open(node, parent) {
       if (skip) { skip++; undo.push(NONE); return; }
       const k = kind(node, parent);
       undo.push(k);
       if (k === SKIP) skip = 1;
       else if (k === SDT) {
-        const entry = { tag: null, current: "", original: "", placeholder: false };
-        out.push(entry);
+        const entry = { tag: null, id: null, current: "", original: "", place: box && place === "body" ? "box" : place, placeholder: false };
+        if (note != null) entry.note = note;
+        emit(entry);
         controls.push(entry);
       } else if (k === SDT_PR) { sdtPr = controls[controls.length - 1]; props++; }
       else if (k === CURRENT) current++;
@@ -181,6 +203,9 @@ export function controlTexts(ooxml) {
       else if (k === P) paragraphs.push({ current: true, original: true });
       else if (k === R) run++;
       else if (k === TEXT) text++;
+      else if (k === BOX) box++;
+      else if (k === NOTE) note = attr(node, W, "id");
+      else if (k === SECT) { sect = []; sectHost = parent?.local === "pPr" ? paragraphs[paragraphs.length - 1] ?? null : null; props++; }
     },
     close() {
       const k = undo.pop();
@@ -196,14 +221,100 @@ export function controlTexts(ooxml) {
       else if (k === P) {
         const mark = paragraphs.pop();
         add("\r", mark.current && !original, mark.original && !current);
+        if (mark.sect) emit({ sect: mark.sect });
       } else if (k === R) run--;
       else if (k === TEXT) text--;
+      else if (k === BOX) box--;
+      else if (k === NOTE) note = null;
+      else if (k === SECT) {
+        if (sectHost) sectHost.sect = sect;
+        else emit({ sect });
+        sect = null;
+        sectHost = null;
+        props--;
+      }
     },
     text(s) {
       if (text && !skip) add(s);
     },
+  };
+}
+
+/**
+ * The content controls of the whole document in `ooxml`, as body.getOoxml
+ * returns it with the notes, headers, footers and comments beside the main
+ * part. Returns {controls, comments}:
+ *
+ * - `controls` in reading order, each {tag, id, current, original, place}:
+ *   the body's controls; at a note's reference mark the controls of that
+ *   note (place "footnote" or "endnote"); in a text box of the body the box's
+ *   controls at the box's anchor ("box"); and at the start of each section
+ *   the controls of the headers and footers it defines first ("header").
+ * - `comments`: the controls in comments, which are not managed.
+ *
+ * `current` and `original` are a control's text with tracked changes
+ * accepted and with them rejected, "" for both while it shows its
+ * placeholder. Paragraphs end in "\r", a tab is "\t" and a line break "\v",
+ * as in Word's `text`; a paragraph mark that is a tracked insertion or
+ * deletion counts only on its side. The fallback of markup-compatibility
+ * content repeats its first choice and is left out. `id` is the control's
+ * w:id, as a string. Unlike a control's `text`, this does not depend on how
+ * Word shows tracked changes, and unlike getReviewedText it tells a move
+ * from a deletion. Throws an OoxmlError when `ooxml` is not well-formed.
+ */
+export function documentControls(ooxml) {
+  const main = [];
+  const notes = { footnote: new Map(), endnote: new Map() };
+  const parts = new Map();
+  const rels = new Map();
+  read(ooxml, (name) => {
+    if (name === MAIN_PART) return controlReader("body", (x) => main.push(x));
+    const kind = NOTES[name];
+    if (kind) {
+      return controlReader(kind, (x) => {
+        if (x.tag === undefined) return;
+        if (!notes[kind].has(x.note)) notes[kind].set(x.note, []);
+        notes[kind].get(x.note).push(x);
+      });
+    }
+    if (HEADER_PART.test(name) || name === COMMENTS_PART) {
+      const list = [];
+      parts.set(name, list);
+      return controlReader(name === COMMENTS_PART ? "comment" : "header", (x) => { if (x.tag !== undefined) list.push(x); });
+    }
+    if (name === RELS_PART) {
+      return {
+        open(node) { if (node.local === "Relationship") rels.set(attr(node, "", "Id"), attr(node, "", "Target")); },
+        close() {}, text() {},
+      };
+    }
+    return null;
   });
-  return out;
+  // Split the body at the ends of its sections, so that each section's
+  // headers and footers come first.
+  const sections = [{ items: [], refs: [] }];
+  for (const x of main) {
+    if (x.sect) { sections[sections.length - 1].refs = x.sect; sections.push({ items: [], refs: [] }); } else sections[sections.length - 1].items.push(x);
+  }
+  if (!sections[sections.length - 1].items.length && sections.length > 1) sections.pop();
+  const placed = new Set();
+  const controls = [];
+  for (const sec of sections) {
+    for (const rid of sec.refs) {
+      const target = rels.get(rid);
+      if (!target) continue;
+      const name = "/word/" + target.replace(/^\/?word\//, "").replace(/^\//, "");
+      if (placed.has(name)) continue;
+      placed.add(name);
+      controls.push(...(parts.get(name) ?? []));
+    }
+    for (const x of sec.items) {
+      if (x.ref) controls.push(...(notes[x.ref.kind].get(x.ref.id) ?? []));
+      else controls.push(x);
+    }
+  }
+  for (const c of controls) delete c.note;
+  return { controls, comments: parts.get(COMMENTS_PART) ?? [] };
 }
 
 /**
@@ -215,7 +326,7 @@ export function paragraphStyle(ooxml) {
   let seen = false; // the first paragraph has begun
   let depth = 0; // nesting inside the first paragraph: 1 for the paragraph itself
   let pPr = false; // its own properties are open
-  read(ooxml, {
+  read(ooxml, (name) => (name !== MAIN_PART ? null : {
     open(node) {
       if (depth) depth++;
       else if (!seen && node.uri === W && node.local === "p") { seen = true; depth = 1; return; }
@@ -227,7 +338,8 @@ export function paragraphStyle(ooxml) {
       if (depth) depth--;
       if (depth < 2) pPr = false;
     },
-  });
+    text() {},
+  }));
   return style;
 }
 
@@ -271,14 +383,18 @@ const REWRITE_DENY = ["ins", "del", "delText", "moveFrom", "moveFromRangeStart",
  * is one run with one text element and nothing from REWRITE_DENY, and it
  * does not show its placeholder: everything else stays for the per-control
  * path. Untouched bytes stay byte-identical, so images, comments, fields
- * and other controls come through unchanged. Never throws on odd input:
- * what it does not understand it skips.
+ * and other controls come through unchanged. With `parts`, only controls in
+ * the package parts of those names count and change. Never throws on odd
+ * input: what it does not understand it skips.
  */
-export function rewriteCitationTexts(ooxml, jobs) {
+export function rewriteCitationTexts(ooxml, jobs, { parts } = {}) {
   const found = new Map();
   const census = /<([\w.-]+):tag\s+\1:val="([^"]*)"\s*(?:\/>|>)/g;
+  const spans = parts ? [...ooxml.matchAll(/<pkg:part\b[^>]*\bpkg:name="([^"]*)"/g)].map((x, i, all) => ({ name: x[1], start: x.index, end: all[i + 1]?.index ?? ooxml.length })) : null;
+  const allowed = (at) => !spans || spans.some((sp) => parts.includes(sp.name) && sp.start <= at && at < sp.end);
   let m;
   while ((m = census.exec(ooxml))) {
+    if (!allowed(m.index)) continue;
     const list = found.get(m[2]) ?? [];
     list.push({ prefix: m[1], start: m.index, end: m.index + m[0].length });
     found.set(m[2], list);

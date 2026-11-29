@@ -25,12 +25,12 @@ test("the pane and the code use only messages that exist", () => {
   const html = read("taskpane.html");
   const used = [...html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)].map((m) => m[1]);
   assert.ok(used.length > 10);
-  for (const f of ["taskpane.js", "word.js", "ooxml.js", "lookup.js", "messages.js"]) {
+  for (const f of ["taskpane.js", "word.js", "stories.js", "ooxml.js", "lookup.js", "messages.js"]) {
     used.push(...[...read(f).matchAll(/\b(?:t|\w*Error)\(\s*"([^"]+)"\s*[,)]/g)].map((m) => m[1]));
   }
   for (const key of used) assert.ok(key in MESSAGES.en, key);
   // Keys that the code builds from parts.
-  const built = (key) => /^(locale|style)\./.test(key) || ["results.none", "results.emptyLibrary", "lookup.added", "lookup.known"].includes(key);
+  const built = (key) => /^(locale|style|summary\.unmanaged)\./.test(key) || ["results.none", "results.emptyLibrary", "lookup.added", "lookup.known"].includes(key);
   const unused = Object.keys(MESSAGES.en).filter((key) => !used.includes(key) && !built(key));
   assert.deepEqual(unused, []);
 });

@@ -310,10 +310,13 @@ function summary(r) {
   const unknown = [...(r.unknown ?? []).map((u) => u.keys.join(", ") || u.text), ...(r.unknownMarkers ?? []).map((u) => u.keys.join(", "))];
   if (unknown.length) msg += "\n" + t("summary.unknown", { keys: [...new Set(unknown)].join("; ") });
   if (r.lostMarkers?.length) msg += "\n" + t("summary.lost", { markers: [...new Set(r.lostMarkers)].join("; ") });
+  const places = new Map();
+  for (const u of r.unmanaged ?? []) places.set(u.place, [...(places.get(u.place) ?? []), u.text]);
+  for (const [place, texts] of places) msg += "\n" + t("summary.unmanaged." + place, { n: texts.length, texts: texts.map((x) => x || "…").join("; ") });
   return msg;
 }
 
-const hasProblems = (r) => Boolean(r.unknown?.length || r.unknownMarkers?.length || r.lostMarkers?.length);
+const hasProblems = (r) => Boolean(r.unknown?.length || r.unknownMarkers?.length || r.lostMarkers?.length || r.unmanaged?.length);
 
 // ---- document operations ----------------------------------------------------------
 
@@ -321,7 +324,7 @@ const queue = createQueue({
   word: (fn) => Word.run(fn),
   refresh: (context) => doc.refresh(context, session),
   writeChunk: doc.writeChunk,
-  signature: doc.signature,
+  signature: (context) => doc.signature(context, session),
   chunk: doc.CHUNK,
   now: () => performance.now(),
   emit(type, detail) {
@@ -479,6 +482,8 @@ Office.onReady(async () => {
   // The pane follows Office's display language. A new document's citations
   // follow its editing language.
   session.locale = Office.context.contentLanguage ?? Office.context.displayLanguage ?? "en-US";
+  // Notes, headers and text boxes need WordApi 1.5; without it Siglum manages the body and says so.
+  session.reach = { stories: Office.context.requirements.isSetSupported("WordApi", "1.5") };
   fillSettings();
   setLanguage(savedLanguage() ?? Office.context.displayLanguage);
   wire();
