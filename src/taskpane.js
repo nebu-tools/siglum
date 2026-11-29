@@ -20,7 +20,10 @@ const renderers = {
   nlm: () => createRenderer({ style, locales: { "en-US": enUS, "de-DE": deDE } }),
   apa: () => createRenderer({ style: apaStyle, locales: { "en-US": enUS, "de-DE": deDE } }),
 };
-const rendererFor = (id) => (renderers[id] ?? renderers.nlm)();
+// One renderer per style for the pane's life, so its cache of formatted
+// sections lasts: setStore picks the style after every operation.
+const made = {};
+const rendererFor = (id) => (made[renderers[id] ? id : "nlm"] ??= (renderers[id] ?? renderers.nlm)());
 const session = { renderer: rendererFor("nlm"), locale: "en-US" };
 const LANGUAGE_KEY = "siglum.language";
 const $ = (id) => document.getElementById(id);

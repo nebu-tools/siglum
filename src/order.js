@@ -45,7 +45,7 @@ export function followOrder(known, lists) {
   let at = -1; // where the last body control so far is in `order`
   for (const id of body) {
     if (knownIn.get("body").has(id)) {
-      at = order.findIndex((x, i) => i > at && x.story === "body" && x.id === id);
+      do at++; while (!(order[at].story === "body" && order[at].id === id));
       continue;
     }
     // A new body control: between the body control before it and the next one.

@@ -52,7 +52,9 @@ export async function word(fn) {
 /** The pane's syncs since `t`: count, and the time spent waiting for Word. */
 export function paneSyncs(t, until = Infinity) {
   const s = syncs.log.filter((e) => e.tag === "pane" && e.t >= t && e.t <= until);
-  return { syncs: s.length, syncMs: Math.round(s.reduce((n, e) => n + e.ms, 0)), each: s.map((e) => Math.round(e.ms)), where: s.map((e) => e.where ?? "?") };
+  // The time the pane spent between two of its syncs: its own work.
+  const gaps = s.slice(1).map((e, i) => Math.round(e.t - s[i].t - s[i].ms));
+  return { syncs: s.length, syncMs: Math.round(s.reduce((n, e) => n + e.ms, 0)), each: s.map((e) => Math.round(e.ms)), where: s.map((e) => e.where ?? "?"), gaps };
 }
 
 // The pane announces every finished operation with "siglum:done", and
