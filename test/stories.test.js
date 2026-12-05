@@ -279,16 +279,62 @@ test("one body write renumbers the body, the notes and the text boxes; headers a
 });
 
 test("a section that links a header holding a control keeps the fast path off; linking an empty one does not", () => {
+  const PKG = "http://schemas.microsoft.com/office/2006/xmlPackage";
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const PR = "http://schemas.openxmlformats.org/package/2006/relationships";
   const sect = (refs) => `<w:sectPr>${refs.map((x) => `<w:headerReference w:type="${x.split(":")[0]}" r:id="${x.split(":")[1]}"/>`).join("")}</w:sectPr>`;
   const part = (name, x) => `<pkg:part pkg:name="${name}"><pkg:xmlData>${x}</pkg:xmlData></pkg:part>`;
-  const pack = (...s) => `<pkg:package>${part("/word/document.xml", `<w:document><w:body><w:p><w:pPr>${s[0]}</w:pPr></w:p>${s[1]}</w:body></w:document>`)}`
-    + part("/word/_rels/document.xml.rels", '<Relationships><Relationship Id="h1" Target="header1.xml"/><Relationship Id="h2" Target="header2.xml"/><Relationship Id="e1" Target="header3.xml"/></Relationships>')
-    + part("/word/header1.xml", "<w:hdr><w:p><w:sdt><w:sdtPr/></w:sdt></w:p></w:hdr>") + part("/word/header2.xml", "<w:hdr/>") + part("/word/header3.xml", "<w:hdr><w:p/></w:hdr>") + "</pkg:package>";
+  const pack = (s0, s1, relXml = `<Relationships xmlns="${PR}"><Relationship Id="h1" Target="header1.xml"/><Relationship Id="h2" Target="header2.xml"/><Relationship Id="e1" Target="header3.xml"/></Relationships>`) => `<pkg:package xmlns:pkg="${PKG}">${part("/word/document.xml", `<w:document xmlns:w="${W}" xmlns:r="${R}"><w:body><w:p><w:pPr>${s0}</w:pPr></w:p>${s1}</w:body></w:document>`)}`
+    + part("/word/_rels/document.xml.rels", relXml)
+    + part("/word/header1.xml", `<w:hdr xmlns:w="${W}"><w:p><w:sdt><w:sdtPr/></w:sdt></w:p></w:hdr>`) + part("/word/header2.xml", `<w:hdr xmlns:w="${W}"/>`) + part("/word/header3.xml", `<w:hdr xmlns:w="${W}"><w:p/></w:hdr>`) + "</pkg:package>";
   assert.equal(linksHeaders(pack(sect(["default:h1"]), sect(["default:h2"]))), false);
   assert.equal(linksHeaders(pack(sect(["default:h1"]), sect([]))), true);
+  assert.equal(linksHeaders(pack(sect(["default:h1"]), "<w:sectPr/>")), true);
+  assert.equal(linksHeaders(pack(sect(["default:h1"]), sect([]), `<rel:Relationships xmlns:rel="${PR}"><rel:Relationship Id="h1" Target="header1.xml"/></rel:Relationships>`)), true);
   assert.equal(linksHeaders(pack(sect(["default:h1", "even:e1"]), sect(["default:h2"]))), false);
   assert.equal(linksHeaders(pack(sect([]), sect([]))), false);
 });
+
+test("moving the sole body citation into a new text box keeps its stored entry", async () => {
+  const s = session();
+  const { doc, context } = fakeStories([{ story: "body", tag: t("1"), text: "[1]" }]);
+  const store = storeOf({ 1: "a" });
+  await refresh(context, s, { store });
+  assert.equal(doc.ooxmlReads, 1);
+  doc.controls[0].story = "box";
+  const r = await refresh(context, s, { store });
+  assert.equal(doc.ooxmlReads, 2);
+  assert.deepEqual(Object.keys(r.store.citations), ["1"]);
+  assert.equal(r.cited, 1);
+});
+
+test("moving the sole body citation into an existing comment keeps its stored entry", async () => {
+  const s = session();
+  const { doc, context } = fakeStories([{ story: "body", tag: t("1"), text: "[1]" }]);
+  context.document.body.getComments = () => ({ items: [{ id: "existing" }], load() {} });
+  const store = storeOf({ 1: "a" });
+  await refresh(context, s, { store });
+  assert.equal(doc.ooxmlReads, 1);
+  doc.controls[0].story = "comment";
+  const r = await refresh(context, s, { store });
+  assert.equal(doc.ooxmlReads, 2);
+  assert.deepEqual(Object.keys(r.store.citations), ["1"]);
+  assert.deepEqual(r.unmanaged, [{ place: "comment", id: "1", text: "[1]" }]);
+});
+
+for (const kind of ["footnote", "endnote"]) {
+  test(`tracked deletion of only a ${kind} reference keeps its citation pending`, async () => {
+    const { context } = fakeStories([
+      { story: "body", tag: t("1"), text: "[1]" },
+      { story: kind, note: 1, tag: t("2"), text: "[2]", noteDeleted: true },
+    ], { tracked: { body: 1 } });
+    const r = await refresh(context, session(), { store: storeOf({ 1: "a", 2: "b" }) });
+    assert.equal(r.pending, 1);
+    assert.equal(r.cited, 1);
+    assert.deepEqual(Object.keys(r.store.citations).sort(), ["1", "2"]);
+  });
+}
 
 test("a citation in a text box that Word does not list is left alone, reported, and not numbered", async () => {
   const { doc, context } = fakeStories([

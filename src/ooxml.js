@@ -106,8 +106,9 @@ const on = (node) => !["0", "false", "off"].includes(attr(node, W, "val") ?? "1"
 const ONLY_CURRENT = new Set(["ins", "moveTo"]);
 const ONLY_ORIGINAL = new Set(["del", "moveFrom"]);
 // What an open element undoes when it closes.
-const NONE = 0, SDT = 1, SDT_PR = 2, CURRENT = 3, ORIGINAL = 4, PROPS = 5, P = 6, R = 7, TEXT = 8, SKIP = 9, BOX = 10, NOTE = 11, SECT = 12;
+const NONE = 0, SDT = 1, SDT_PR = 2, CURRENT = 3, ORIGINAL = 4, PROPS = 5, P = 6, R = 7, TEXT = 8, SKIP = 9, BOX = 10, NOTE = 11, SECT = 12, ALT = 13;
 const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships";
 const NOTES = { "/word/footnotes.xml": "footnote", "/word/endnotes.xml": "endnote" };
 const HEADER_PART = /^\/word\/(?:header|footer)\d*\.xml$/;
 const COMMENTS_PART = "/word/comments.xml";
@@ -125,6 +126,7 @@ function controlReader(place, emit) {
   const controls = []; // the controls around the reading position
   const undo = []; // per open element, what its closing undoes
   const paragraphs = []; // per open paragraph, on which side its mark counts: {current, original}
+  const alts = []; // per open mc:AlternateContent, whether one branch has been taken
   let current = 0; // nesting of revision marks that only the current text has
   let original = 0;
   let props = 0; // nesting of property elements, whose revision marks are about formatting
@@ -143,7 +145,18 @@ function controlReader(place, emit) {
     }
   };
   const kind = (node, parent) => {
-    if (node.uri === MC) return node.local === "Fallback" ? SKIP : NONE;
+    if (node.uri === MC) {
+      if (node.local === "AlternateContent") return ALT;
+      if (node.local === "Choice" || node.local === "Fallback") {
+        if (alts.length && parent?.uri === MC && parent.local === "AlternateContent") {
+          if (alts[alts.length - 1]) return SKIP;
+          alts[alts.length - 1] = true;
+          return NONE;
+        }
+        return node.local === "Fallback" ? SKIP : NONE;
+      }
+      return NONE;
+    }
     if (node.uri !== W) return NONE;
     const name = node.local;
     if (name === "txbxContent") return BOX;
@@ -151,7 +164,7 @@ function controlReader(place, emit) {
     if (name === "sdtPr") return SDT_PR;
     if ((name === "footnote" || name === "endnote") && place === name) return NOTE;
     if (place === "body" && (name === "footnoteReference" || name === "endnoteReference")) {
-      emit({ ref: { kind: name.slice(0, -9), id: attr(node, W, "id") } });
+      emit({ ref: { kind: name.slice(0, -9), id: attr(node, W, "id"), deleted: original > 0, inserted: current > 0 } });
       return NONE;
     }
     if (place === "body" && name === "sectPr" && !box && parent?.local !== "sectPrChange") return SECT;
@@ -207,6 +220,7 @@ function controlReader(place, emit) {
       else if (k === BOX) box++;
       else if (k === NOTE) note = attr(node, W, "id");
       else if (k === SECT) { sect = []; sectHost = parent?.local === "pPr" ? paragraphs[paragraphs.length - 1] ?? null : null; props++; }
+      else if (k === ALT) alts.push(false);
     },
     close() {
       const k = undo.pop();
@@ -233,7 +247,7 @@ function controlReader(place, emit) {
         sect = null;
         sectHost = null;
         props--;
-      }
+      } else if (k === ALT) alts.pop();
     },
     text(s) {
       if (text && !skip) add(s);
@@ -310,12 +324,88 @@ export function documentControls(ooxml) {
       controls.push(...(parts.get(name) ?? []));
     }
     for (const x of sec.items) {
-      if (x.ref) controls.push(...(notes[x.ref.kind].get(x.ref.id) ?? []));
-      else controls.push(x);
+      if (x.ref) {
+        for (const c of notes[x.ref.kind].get(x.ref.id) ?? []) {
+          controls.push({ ...c, current: x.ref.deleted ? "" : c.current, original: x.ref.inserted ? "" : c.original });
+        }
+      } else controls.push(x);
     }
   }
   for (const c of controls) delete c.note;
   return { controls, comments: parts.get(COMMENTS_PART) ?? [] };
+}
+
+/**
+ * Whether a section takes a header or footer that holds a content control
+ * from the section before it. Word then turns the linked header into a copy
+ * of its own when the body is written whole, and repeats the text boxes'
+ * controls; so the fast path stays off. A section links every kind its own
+ * properties do not name. Word gives the first section empty headers and
+ * footers of every kind, and linking those is harmless.
+ */
+export function linksHeaders(ooxml) {
+  const sections = [];
+  const rels = new Map();
+  const hasControl = new Set();
+  read(ooxml, (name) => {
+    if (name === MAIN_PART) {
+      let box = 0;
+      let sect = null;
+      let sectDepth = 0;
+      return {
+        open(node, parent) {
+          if (sect) sectDepth++;
+          if (node.uri !== W) return;
+          if (node.local === "txbxContent") box++;
+          else if (!sect && node.local === "sectPr" && !box && parent?.local !== "sectPrChange") {
+            sect = new Map();
+            sectDepth = 1;
+            sections.push(sect);
+          } else if (sect && sectDepth === 2 && (node.local === "headerReference" || node.local === "footerReference")) {
+            const type = attr(node, W, "type");
+            const rid = attr(node, REL, "id");
+            if (type && rid) sect.set(`${node.local.slice(0, -9)}:${type}`, rid);
+          }
+        },
+        close(node) {
+          if (sect) {
+            sectDepth--;
+            if (!sectDepth) sect = null;
+          }
+          if (node.uri === W && node.local === "txbxContent") box--;
+        },
+        text() {},
+      };
+    }
+    if (name === RELS_PART) {
+      return {
+        open(node) {
+          if (node.local === "Relationship" && (!node.uri || node.uri === PKG_REL)) {
+            rels.set(attr(node, "", "Id"), attr(node, "", "Target"));
+          }
+        },
+        close() {},
+        text() {},
+      };
+    }
+    return {
+      open(node) { if (node.uri === W && node.local === "sdt") hasControl.add(name); },
+      close() {},
+      text() {},
+    };
+  });
+  const holdsControl = (rid) => {
+    const target = rels.get(rid);
+    if (!target) return false;
+    return hasControl.has("/word/" + target.replace(/^\/?word\//, "").replace(/^\//, ""));
+  };
+  const inherited = new Map(); // kind → r:id of the last section that named it
+  for (let i = 0; i < sections.length; i++) {
+    const own = sections[i];
+    if (i > 0) for (const [kind, rid] of inherited) if (!own.has(kind) && holdsControl(rid)) return true;
+    for (const [kind, rid] of own) inherited.set(kind, rid);
+  }
+  return false;
 }
 
 /**

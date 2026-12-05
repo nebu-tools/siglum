@@ -294,8 +294,11 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
   // a comment comes or goes.
   let p = planFrom(read);
   const freshIds = new Set(fresh.map((id) => idKey(id)));
-  if (freshIds.size && !read.ooxml && ![...freshIds].every((id) => read.items.some((x) => x.id === id))) {
-    // A citation just added where the lists do not reach, as in a text box.
+  const missingFresh = freshIds.size && ![...freshIds].every((id) => read.items.some((x) => x.id === id));
+  const prunes = Boolean(p.store && Object.keys(store.citations).some((id) => !(id in p.store.citations)));
+  if (!read.ooxml && (missingFresh || prunes)) {
+    // A citation may have been added or moved where the lists do not reach,
+    // such as a text box or an existing comment.
     read = await readControls(context, session, { force: true, lists: read.lists });
     p = planFrom(read);
   }

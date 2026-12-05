@@ -5,7 +5,8 @@
 // citations go in the same write. Works without Word; the Office.js calls
 // run against the given context.
 
-import { bookmarkNames, rewriteCitationTexts, runsText, documentControls } from "./ooxml.js";
+import { bookmarkNames, rewriteCitationTexts, runsText, documentControls, linksHeaders } from "./ooxml.js";
+export { linksHeaders };
 import { readLists, idKey } from "./stories.js";
 import { STORIES } from "./order.js";
 
@@ -32,41 +33,6 @@ const personBookmark = (name) => !name.startsWith("_");
  */
 export function fastEligible({ tracked, bibs, removes, cites, withOthers = false }) {
   return !tracked && (withOthers || (!bibs && !removes)) && cites >= FAST_CITES_MIN;
-}
-
-/** The text of the package part `name`, or null. */
-function partOf(ooxml, name) {
-  const at = ooxml.indexOf(`pkg:name="${name}"`);
-  if (at < 0) return null;
-  const end = ooxml.indexOf("</pkg:part>", at);
-  return ooxml.slice(at, end < 0 ? undefined : end);
-}
-
-/**
- * Whether a section takes a header or footer that holds a content control
- * from the section before it. Word then turns the linked header into a copy
- * of its own when the body is written whole, and repeats the text boxes'
- * controls; so the fast path stays off. A section links every kind its own
- * properties do not name. Word gives the first section empty headers and
- * footers of every kind, and linking those is harmless.
- */
-export function linksHeaders(ooxml) {
-  const main = partOf(ooxml, "/word/document.xml") ?? ooxml;
-  const rels = new Map([...(partOf(ooxml, "/word/_rels/document.xml.rels") ?? "").matchAll(/<Relationship\b[^>]*>/g)]
-    .map((m) => [/\bId="([^"]*)"/.exec(m[0])?.[1], /\bTarget="([^"]*)"/.exec(m[0])?.[1]]));
-  const holdsControl = (rid) => {
-    const target = rels.get(rid);
-    return Boolean(target && /<[\w.-]+:sdt\b/.test(partOf(ooxml, "/word/" + target.replace(/^\/?(word\/)?/, "")) ?? ""));
-  };
-  const inherited = new Map(); // kind → r:id of the last section that named it
-  let first = true;
-  for (const m of main.matchAll(/<([\w.-]+):sectPr\b[^>]*>([\s\S]*?)<\/\1:sectPr>/g)) {
-    const own = new Map([...m[2].matchAll(/<[\w.-]+:(header|footer)Reference\b([^>]*)>/g)].map((r) => [`${r[1]}:${/:type="(\w+)"/.exec(r[2])?.[1]}`, /:id="([^"]*)"/.exec(r[2])?.[1]]));
-    if (!first) for (const [kind, rid] of inherited) if (!own.has(kind) && holdsControl(rid)) return true;
-    for (const [kind, rid] of own) inherited.set(kind, rid);
-    first = false;
-  }
-  return false;
 }
 
 // The stories whose citations one body write rewrites: the body's package

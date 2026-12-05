@@ -243,3 +243,20 @@ test("a comment's controls are listed apart and not in the order", () => {
 test("a control's id comes from its w:id", () => {
   assert.deepEqual(documentControls(bodyPackage(p(sdt("a", r("[1]"))))).controls.map((c) => c.id), ["1"]);
 });
+
+test("a tracked deletion of only a note reference makes its citations pending", () => {
+  for (const kind of ["footnote", "endnote"]) {
+    const xml = pkg(doc(p(r("x") + `<w:del w:id="1" w:author="A">${ref(kind, 1)}</w:del>`) + sect()), [
+      part(`/word/${kind}s.xml`, `${kind}s`, `${kind}s`, note(kind, 1, sdt("n", r("[1]")))),
+    ]);
+    assert.deepEqual(documentControls(xml).controls.map((c) => [c.tag, c.place, c.current, c.original]), [["n", kind, "", "[1]"]]);
+  }
+});
+
+test("AlternateContent reads only the first Choice, or Fallback when there is no Choice", () => {
+  const box = (tag, text) => `<w:txbxContent>${p(sdt(tag, r(text)))}</w:txbxContent>`;
+  const multi = bodyPackage(p(`<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps"><w:drawing><wps:txbx xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${box("a", "[1]")}</wps:txbx></w:drawing></mc:Choice><mc:Choice Requires="v"><w:pict><v:textbox xmlns:v="urn:schemas-microsoft-com:vml">${box("b", "[2]")}</v:textbox></w:pict></mc:Choice><mc:Fallback><w:pict><v:textbox xmlns:v="urn:schemas-microsoft-com:vml">${box("c", "[3]")}</v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>`));
+  assert.deepEqual(documentControls(multi).controls.map((c) => [c.tag, c.current]), [["a", "[1]"]]);
+  const fallbackOnly = bodyPackage(p(`<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><w:pict><v:textbox xmlns:v="urn:schemas-microsoft-com:vml">${box("c", "[3]")}</v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>`));
+  assert.deepEqual(documentControls(fallbackOnly).controls.map((c) => [c.tag, c.current]), [["c", "[3]"]]);
+});
