@@ -164,6 +164,24 @@ Head `4823d04` (the fast-body-v2 branch), Word 16.0.20326 on the same computer, 
 
 The cite-at-start row uses the one-write path: three `fastCites` syncs of about 0.9, 3.8 and 0.4 s. The pane reports done later than before (7.9 s against 3.3 s), because the whole write happens before done instead of in batches afterwards; the new number is visible in 0.68 s either way. The full-refresh row still went through the batches: the document held a tracked change from the earlier step, so the fast path stayed off by design. UI stalls ≥ 1 s: 6, longest 5.2 s (baseline 4, 1.9 s); the README's tens-of-percent noise warning applies.
 
+### Notes, headers and text boxes, 2026-12-05
+
+Branch `notes` (code head `6c32fd1`), Word 16.0.20326 on the same computer. The generated documents now also carry citations in footnotes, endnotes, text boxes and one header per section: `small` adds 12/3/1/1, `medium` adds 120/25/12/3 (151 pages, 1,163 stored citations), and `large` adds 500/100/50/6 (476 pages, 4,659 stored citations). Raw rows are in `baseline/measure-{small,medium,large}.json` and the suite output in `baseline/suite.txt`.
+
+| operation | medium, before (no notes) | medium, notes | large, before (no notes) | large, notes |
+| --- | --- | --- | --- | --- |
+| open pane | 1.7 s, 11 syncs | 1.8 s, 16 syncs | 4.5 s, 12 syncs | 5.1 s, 17 syncs |
+| refresh, nothing to change | 0.3 s, 10 syncs | 0.3 s, 13 syncs | 1.3 s, 9 syncs | 1.1 s (settled 1.6 s), 12 syncs |
+| watcher refresh after a deletion | 2.1 s, 14 syncs | 1.6 s, 15 syncs | 3.5 s, 9 syncs | 2.7 s, 15 syncs |
+| cite from search at the start: visible / settled | 0.4 s / 3.5 s, 33 syncs | 0.4 s / 5.4 s, 45 syncs | 1.2 s / 16 s, 87 syncs | 0.9 s / 13 s, 27 syncs (one write) |
+| cite from search near the end: visible / settled | 0.3 s / 0.6 s, 13 syncs | 0.5 s / 1.0 s, 18 syncs | 1.1 s / 2.2 s, 13 syncs | 1.0 s / 2.4 s, 18 syncs |
+| typed marker at the start + refresh | 3.7 s, 37 syncs | 6.6 s, 51 syncs | 20 s, 115 syncs | 23 s, 30 syncs (one write) |
+| cite at the start with track changes on: visible / settled | 0.3 s / 4.8 s, 37 syncs | 0.4 s / 9.1 s, 58 syncs | 1.2 s / 36 s, 187 syncs | 1.2 s / 45 s, 220 syncs |
+| refresh with a tracked change, nothing to change | 0.9 s, 10 syncs | 0.8 s, 13 syncs | 3.3 s, 10 syncs | 3.5 s, 13 syncs |
+| full refresh, every citation rewritten | 36 s, 215 syncs | 21 s, 137 syncs | 342 s, 1202 syncs | 273 s, 1199 syncs |
+
+On `large`, a new first citation renumbers 776 citations (text, footnotes, endnotes, text boxes and header) with the one-write path in 13 s settled (0.9 s until the new number is visible). Peak working set: 552 MB (before: 457 MB); UI stalls ≥ 1 s: 11, longest 16 s during the one-write typed-marker refresh.
+
 ## Where Word sets the floor
 
 `node e2e/measure.mjs large --steps floor` runs these experiments on the large document, outside the pane (`baseline/measure-large-floor.json`):
