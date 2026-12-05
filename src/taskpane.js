@@ -7,7 +7,7 @@ import deDE from "../csl/locales-de-DE.xml";
 import enUS from "../csl/locales-en-US.xml";
 import { createRenderer } from "./render.js";
 import { parseSupplement, LABELS, STYLES, resolveStyle } from "./model.js";
-import { parseLibrary, mergeItems, exportLibrary, year } from "./library.js";
+import { parseLibrary, mergeItems, exportLibrary, loadPinakes, year } from "./library.js";
 import { buildIndex, search } from "./search.js";
 import { lookup } from "./lookup.js";
 import { LANGUAGES, pickLanguage, translator, UserError } from "./messages.js";
@@ -381,7 +381,7 @@ async function importFiles(files) {
   let incoming = [];
   for (const f of files) {
     try {
-      incoming = incoming.concat(parseLibrary(await f.text(), f.name));
+      incoming = incoming.concat(await parseLibrary(await f.text(), f.name));
     } catch (e) {
       note(() => t("import.failed", { file: f.name, reason: errorText(e) }), true);
       return;
@@ -446,8 +446,8 @@ function wire() {
     if (!r) return;
     hideEditor();
   });
-  $("exportLib").addEventListener("click", () => {
-    const { name, text } = exportLibrary(state.library);
+  $("exportLib").addEventListener("click", async () => {
+    const { name, text } = await exportLibrary(state.library);
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
     a.download = name;
@@ -490,6 +490,7 @@ Office.onReady(async () => {
   fillSettings();
   setLanguage(savedLanguage() ?? Office.context.displayLanguage);
   wire();
+  loadPinakes().catch((e) => console.error(e));
   // The first refresh must already use the stored style: planning with the
   try {
     await Word.run(async (c) => useStyle((await doc.openStore(c, session)).settings.style));

@@ -5,6 +5,12 @@
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
+  "imports": {
+    "#pinakes": {
+      "browser": "./src/pinakes-browser.js",
+      "default": "./src/pinakes-node.js"
+    }
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "serve": "node scripts/serve.mjs",
@@ -13,6 +19,7 @@
   },
   "dependencies": {
     "citeproc": "2.4.63",
+    "pinakes": "https://github.com/nebu-tools/pinakes/releases/download/v0.1.0/pinakes-0.1.0.tgz",
     "saxes": "6.0.0"
   },
   "devDependencies": {

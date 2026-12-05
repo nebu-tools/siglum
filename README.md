@@ -10,7 +10,7 @@ It is for people who write long documents in Word and want citations without ins
 
 ## How to cite
 
-Open the Siglum pane from the Home tab. Add your sources first: import a `.bib`, `.ris` or CSL-JSON file, or fetch one source by its DOI or PMID.
+Open the Siglum pane from the Home tab. Add your sources first: import a `.bib`, `.ris`, CSL-JSON, PubMed/MEDLINE (`.nbib`, `.xml`), Web of Science or CSV file, or fetch one source by its DOI or PMID.
 
 You can cite in two ways.
 
@@ -161,7 +161,7 @@ The code has these parts:
 | `src/ooxml.js` | Reads the document's XML: the citations of every part, tracked changes, and the one-write rewrite |
 | `src/fast.js` | The one write of the whole body |
 | `src/render.js` | Citations and bibliographies with citeproc-js |
-| `src/library.js` | Import of BibTeX, RIS and CSL-JSON |
+| `src/library.js` | Import and export of reference libraries via Pinakes (WebAssembly) |
 | `src/messages.js` | The text of the pane in each language |
 
 ## License

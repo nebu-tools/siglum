@@ -35,6 +35,7 @@ await build({
   logLevel: "warning",
 });
 for (const f of ["taskpane.html", "taskpane.css"]) fs.copyFileSync(path.join(root, "src", f), path.join(out, f));
+fs.copyFileSync(path.join(root, "node_modules/pinakes/pkg/pinakes_wasm_bg.wasm"), path.join(out, "pinakes_wasm_bg.wasm"));
 for (const s of [16, 32, 64, 80]) fs.copyFileSync(path.join(root, `assets/icon-${s}.png`), path.join(out, `icon-${s}.png`));
 if (e2e) {
   const html = fs.readFileSync(path.join(root, "src/taskpane.html"), "utf8");
