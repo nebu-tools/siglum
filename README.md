@@ -14,7 +14,7 @@ Open the Siglum pane from the Home tab. Add your sources first: import a `.bib`,
 
 You can cite in two ways.
 
-Search in the pane. Type part of an author, year, title or key and press Enter. Siglum puts the citation at the cursor. Press Ctrl+Enter to mark a result when you want to cite several sources together. The small field next to the search box takes a page or another place in the source, such as `p. 12`.
+Search in the pane. Type part of an author, year, title or key and press Enter. Siglum puts the citation at the cursor, in the text, a footnote, an endnote, a header, a footer or a text box. Press Ctrl+Enter to mark a result when you want to cite several sources together. The small field next to the search box takes a page or another place in the source, such as `p. 12`.
 
 Or type a marker in the text and click Refresh:
 
@@ -104,7 +104,7 @@ The JSON has this shape:
 }
 ```
 
-Each source is a CSL-JSON item. `settings.locale` is the language of the citations and bibliographies. A refresh removes the entries of citations that are no longer in the document, except those of citations that wait for review as tracked deletions and those in footnotes, headers and other places outside the body. A citation that you paste into another document keeps its keys in the title, if they fit into the 64 characters that a title can have.
+Each source is a CSL-JSON item. `settings.locale` is the language of the citations and bibliographies. A refresh removes the entries of citations that are no longer in the document, except those of citations that wait for review as tracked deletions, those in comments, and those in places that the host's Word does not reach. A citation that you paste into another document keeps its keys in the title, if they fit into the 64 characters that a title can have.
 
 The code defines these names in `src/model.js`.
 
@@ -115,11 +115,15 @@ The pane is in English or German. It follows the display language of Office, and
 ## Current limits
 
 - Siglum bundles two citation styles: NLM (Vancouver), with numbers in brackets in order of appearance, and APA (7th edition), author-date. Switch under Settings; the document remembers its style. An author-date citation can omit its author ("(2020)"); in NLM that changes nothing. Bibliographies keep a hanging indent in both styles and are single-spaced.
-- Siglum finds citations in the body text only. A citation in a footnote, an endnote, a header, a footer or a text box is not numbered or refreshed: it keeps the text it had, such as `[?]`, and its sources are not in a bibliography.
-- When the document has tracked changes, Siglum reads the citations from the body's XML. If that XML cannot be read, or does not hold the same citations that Word lists, Siglum changes nothing and says so in the pane. Accept or reject the tracked changes around the citations, then refresh.
+- Siglum manages citations in the text, in footnotes and endnotes, in text boxes, and in headers and footers. A citation in a note counts where the note's reference mark is, and several in one note count in the note's order; an endnote belongs to the section of its reference mark, wherever Word prints the endnotes. A citation in a text box counts at the box's anchor. A citation in a header or footer is not in the reading order: it shows the number its source has in the text and notes of its section, and a source cited only there is numbered after all others of the section and listed in its bibliography.
+- A citation in a comment is left as it is. The pane lists it under "Left as it is", its stored entry stays, and "Remove Siglum from this document" leaves it too.
+- Notes, headers and text boxes need WordApi 1.5: Word for Windows from version 2302, Word for Mac from 16.70, and Word on the web. On an older Word, Siglum manages the citations in the text only. It changes none of the others and lists them in the pane. Word for Mac and Word on the web are not tested; if a host's XML of the document leaves out the notes, headers or text boxes, Siglum leaves their citations as they are and lists them. The same holds for a text box that Word does not list to add-ins, as seen with one made through Word's own object model.
+- Typed `@key` markers are found in the text, the notes, and the headers and footers, but not in text boxes.
+- Siglum reads the order of notes and text boxes from the document's XML, which takes about a second in a document of 500 pages. It reads it when the pane opens, when a citation is added in a note, a header or a text box, when a comment is added or removed, when a new citation in the text sits next to a note or a text box, and whenever the document has tracked changes. Otherwise it keeps the order it read last. So a text box with a citation, pasted from elsewhere, gets its number at the next of these reads.
+- When the document has tracked changes, Siglum reads the citations from the document's XML. If that XML cannot be read, or does not hold the same citations that Word lists, Siglum changes nothing and says so in the pane. Accept or reject the tracked changes around the citations, then refresh. Word does not list tracked changes in a text box, and reaching a text box's citation through the Word API is slow, so Siglum reads text boxes from the XML only. Between two such reads, a citation in a text box counts with the text Siglum last read or wrote; a change made by hand there, or a deleted text box, shows at the next read.
+- One write of the whole body renumbers the text, the notes and the text boxes at once when many citations change. It stays off while a section takes its header or footer from the section before it, because Word then makes a copy of the linked header. Siglum then writes the citations one by one.
 - The bundled style prints locators after the number (`[1, p. 12]`) and appends notes (`, see also`); it does not print a prefix, and `suppress-author` has no visible effect in a numbered style. The NLM style file is Siglum's variant of the upstream style with locator rendering; upstream styles drop stored locators.
 - A citation that you paste into another document is known there only by the keys in its title. When the keys did not fit into the title's 64 characters, the citation stays under "Unknown". A page, a note, a prefix or a hidden author does not travel with it; neither does a locator set in the pane.
-- A citation that you paste into another document is known there only by the keys in its title. When the keys did not fit into the title's 64 characters, the citation stays under "Unknown". A page or a note in the citation does not travel with it.
 - A comment on a typed marker is lost when the marker becomes a citation, because Word deletes a comment when all of its text is replaced.
 - Only one person can use Siglum in a document at a time. When two people cite in the same document at the same moment, one set of changes can be lost.
 - The pane and the citations are available in English and German.
@@ -151,7 +155,11 @@ The code has these parts:
 | File | Contents |
 | --- | --- |
 | `src/model.js` | The stored format, the marker parser and the plan of what to write. This file does not use Word. |
-| `src/word.js` | All calls to the Word API |
+| `src/word.js` | The operations: refresh, cite, edit, markers, bibliographies, through the Word API |
+| `src/stories.js` | Reads the citations of the text, notes, headers and text boxes through the Word API, in reading order |
+| `src/order.js` | Keeps the reading order across the stories between reads of the document's XML. It does not use Word. |
+| `src/ooxml.js` | Reads the document's XML: the citations of every part, tracked changes, and the one-write rewrite |
+| `src/fast.js` | The one write of the whole body |
 | `src/render.js` | Citations and bibliographies with citeproc-js |
 | `src/library.js` | Import of BibTeX, RIS and CSL-JSON |
 | `src/messages.js` | The text of the pane in each language |

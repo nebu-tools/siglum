@@ -215,20 +215,26 @@ const isEmpty = (s) => norm(s) === "";
  * Decides which citations each bibliography lists: [{citations, bibs}], each
  * numbered on its own. A bibliography takes the citations since the one before
  * it, and citations after the last one belong to it, for example in
- * appendices. This is the one place that knows the rule, so a document
- * setting for a single shared bibliography only has to change this function.
+ * appendices. Citations marked `late`, those in headers and footers, come
+ * after all others of their section: they show the number their source has
+ * from the text, and a source cited only there is numbered last. This is the
+ * one place that knows the rule, so a document setting for a single shared
+ * bibliography only has to change this function.
  */
 function sections(sequence) {
-  const out = [{ citations: [], bibs: [] }];
+  const out = [{ citations: [], late: [], bibs: [] }];
   for (const x of sequence) {
-    if (x.bib == null) { out[out.length - 1].citations.push(x); continue; }
-    out[out.length - 1].bibs.push(x.bib);
-    out.push({ citations: [], bibs: [] });
+    const sec = out[out.length - 1];
+    if (x.bib == null) { (x.late ? sec.late : sec.citations).push(x); continue; }
+    sec.bibs.push(x.bib);
+    out.push({ citations: [], late: [], bibs: [] });
   }
   const tail = out.pop();
-  if (out.length) out[out.length - 1].citations.push(...tail.citations);
-  else out.push(tail);
-  return out;
+  if (out.length) {
+    out[out.length - 1].citations.push(...tail.citations);
+    out[out.length - 1].late.push(...tail.late);
+  } else out.push(tail);
+  return out.map((s) => ({ citations: [...s.citations, ...s.late], bibs: s.bibs }));
 }
 
 /** A bibliography's paragraphs, from its text as Word gives it: paragraphs end in "\r". */
@@ -336,7 +342,7 @@ export function plan(controls, store, renderer, { locale = "en-US", bibEmpty = B
       out.unknown.push({ index, keys: missing, text: norm(c.current) });
       return;
     }
-    sequence.push({ index, items, current: c.current });
+    sequence.push({ index, items, current: c.current, late: c.place === "header" });
   });
   // Stored citations of controls that waited for review or are elsewhere stay.
   for (const id of kept) if (!citations[id] && store.citations[id]) citations[id] = store.citations[id];

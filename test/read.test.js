@@ -14,7 +14,9 @@ const { sdt, r, p } = markup();
  * package, as it came. `writes` records every
  * write and every touch of the store.
  */
-function context(controls, { tracked = 0, ooxml = "", raw, failSyncAt = [] } = {}) {
+function context(controls, { tracked = 0, ooxml, raw, failSyncAt = [], boxes = [] } = {}) {
+  // By default the OOXML holds what Word lists.
+  ooxml ??= controls.map((c) => p(sdt(c.tag, r(c.text), c.placeholderText ? "<w:showingPlcHdr/>" : ""))).join("");
   const asked = [];
   const writes = [];
   let queue = [];
@@ -27,12 +29,19 @@ function context(controls, { tracked = 0, ooxml = "", raw, failSyncAt = [] } = {
   }));
   let fail = false;
   let syncs = 0;
+  const none = { contentControls: { items: [], load() {} }, getTrackedChanges() { return { items: [], load() {} }; } };
   const ctx = {
     document: {
       load() {},
       get customXmlParts() { writes.push(["customXmlParts"]); return {}; },
-      get contentControls() { writes.push(["document.contentControls"]); return { items, load() {} }; },
+      get contentControls() { writes.push(["document.contentControls"]); return { items, load() {}, getByTag(tag) { return { items: boxes.filter((b) => b.tag === tag), load() {} }; } }; },
+      getFootnoteBody: () => { throw new Error("ItemNotFound"); },
+      getEndnoteBody: () => none,
+      sections: { items: [], load() {} },
       body: {
+        footnotes: { items: [], load() {} },
+        endnotes: { items: [], load() {} },
+        getComments() { return { items: [], load() {} }; },
         contentControls: { items, load() {}, getByIdOrNullObject() { return { isNullObject: true, load() {} }; } },
         getTrackedChanges() {
           asked.push("trackedChanges");
@@ -60,9 +69,17 @@ const store = { sources: { a: { id: "a" }, b: { id: "b" } }, citations: { 1: [{ 
 const t = (n) => CITE_PREFIX + n;
 const deleted = (x) => `<w:del w:id="1" w:author="A"><w:r><w:delText>${x}</w:delText></w:r></w:del>`;
 
+// A session whose reading order is known, as after the pane's first refresh.
+async function known(ctx, asked) {
+  const s = { renderer, locale: "en-US" };
+  await readControls(ctx, s);
+  asked.length = 0;
+  return s;
+}
+
 test("without tracked changes the texts are what Word lists, and nothing else is read", async () => {
-  const { ctx, asked } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "" }, { tag: BIB_TAG, text: "a\rb\r" }]);
-  const { controls } = await readControls(ctx);
+  const { ctx, asked } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "" }, { tag: BIB_TAG, text: "a\rb\r" }], { ooxml: p(sdt(t(1), r("[1]")) + sdt(t(2), "")) + sdt(BIB_TAG, p(r("a")) + p(r("b"))) });
+  const { controls } = await readControls(ctx, await known(ctx, asked));
   assert.deepEqual(asked, ["trackedChanges"]);
   assert.deepEqual(controls.map((c) => [c.current, c.original]), [["[1]", "[1]"], ["", ""], ["a\rb\r", undefined]]);
   // A control that is really empty is a leftover, as before.
@@ -73,7 +90,7 @@ test("with tracked changes the texts come from the OOXML, whatever Word shows", 
   // "All Markup" keeps the deleted "[2]" in the control's text.
   const ooxml = p(sdt(t(1), r("[1]")) + sdt(t(2), deleted("[2]")));
   const { ctx, asked } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "[2]" }], { tracked: 1, ooxml });
-  const { controls } = await readControls(ctx);
+  const { controls } = await readControls(ctx, await known(ctx, asked));
   assert.deepEqual(asked, ["trackedChanges", "ooxml"]);
   assert.deepEqual(controls.map((c) => [c.current, c.original]), [["[1]", "[1]"], ["", "[2]"]]);
   assert.equal(plan(controls, store, renderer).pending, 1);
@@ -84,26 +101,27 @@ test("a citation moved with track changes on waits for review where it was, and 
   const ooxml = p(sdt(t(1), r("[1]"))) + p(sdt(t(2), `<w:moveFrom w:id="2"><w:r><w:t>[2]</w:t></w:r></w:moveFrom>`))
     + p(sdt(t(3), r("[3]"))) + p(sdt(t(2), `<w:moveTo w:id="3"><w:r><w:t>[2]</w:t></w:r></w:moveTo>`));
   const { ctx } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "[2]" }, { tag: t(3), text: "[3]" }, { tag: t(2), text: "[2]" }], { tracked: "move", ooxml });
-  const { controls } = await readControls(ctx);
+  const { controls } = await readControls(ctx, {});
   const p2 = plan(controls, store, renderer);
   assert.equal(p2.pending, 1);
   assert.equal(p2.cited, 3);
   assert.deepEqual(p2.citations.map((c) => [c.index, c.runs[0].text]), [[2, "[2]"], [3, "[3]"]]);
 });
 
-test("citations in text boxes are left out on both sides, so the lists match", async () => {
+test("a citation in a text box of a tracked document is read in its place", async () => {
   const boxed = `<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>${p(sdt(t(3), r("[?]")))}</w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox><w:txbxContent>${p(sdt(t(3), r("[?]")))}</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r>`;
-  const { ctx } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "[2]" }], { tracked: 1, ooxml: p(sdt(t(1), r("[1]")) + boxed + sdt(t(2), deleted("[2]"))) });
-  const { controls } = await readControls(ctx);
-  assert.deepEqual(controls.map((c) => [c.tag, c.current, c.original]), [[t(1), "[1]", "[1]"], [t(2), "", "[2]"]]);
+  const boxes = [{ tag: t(3), title: "", id: 77, text: "[?]", placeholderText: "" }];
+  const { ctx } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "[2]" }], { tracked: 1, boxes, ooxml: p(sdt(t(1), r("[1]")) + boxed + sdt(t(2), deleted("[2]"))) });
+  const { controls } = await readControls(ctx, { renderer });
+  assert.deepEqual(controls.map((c) => [c.tag, c.place, c.current, c.original]), [[t(1), "body", "[1]", "[1]"], [t(3), "box", "[?]", "[?]"], [t(2), "body", "", "[2]"]]);
 });
 
 test("when the OOXML does not hold the controls Word lists, the read refuses and says how many each has", async () => {
   const { ctx } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "[2]" }], { tracked: 1, ooxml: p(sdt(t(1), r("[1]"))) });
-  await assert.rejects(readControls(ctx), (e) => e instanceof OoxmlError && e.key === "error.ooxmlMismatch" && e.params.listed === 2 && e.params.read === 1);
+  await assert.rejects(readControls(ctx, {}), (e) => e instanceof OoxmlError && e.key === "error.ooxmlMismatch" && e.params.listed === 2 && e.params.read === 1);
   // The same count in another order refuses too.
   const swapped = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "[2]" }], { tracked: 1, ooxml: p(sdt(t(2), r("[2]")) + sdt(t(1), r("[1]"))) });
-  await assert.rejects(readControls(swapped.ctx), (e) => e instanceof OoxmlError && e.params.listed === 2 && e.params.read === 2);
+  await assert.rejects(readControls(swapped.ctx, {}), (e) => e instanceof OoxmlError && e.params.listed === 2 && e.params.read === 2);
 });
 
 test("unreadable OOXML: the refresh stops before the plan, nothing is removed and no stored entry is pruned", async () => {
@@ -120,7 +138,7 @@ test("unreadable OOXML: the refresh stops before the plan, nothing is removed an
 
 test("without tracked changes an emptied control reads as no text, like the reviewed texts", async () => {
   const { ctx, asked } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "[empty citation]", placeholderText: "[empty citation]" }]);
-  const { controls } = await readControls(ctx);
+  const { controls } = await readControls(ctx, await known(ctx, asked));
   assert.deepEqual(asked, ["trackedChanges"]);
   assert.deepEqual(controls.map((c) => [c.current, c.original]), [["[1]", "[1]"], ["", ""]]);
   // A control that is really empty is a leftover, as before.
@@ -131,7 +149,7 @@ test("a failing first batch leaves the work for the queue instead of throwing th
   // Two citations the store knows, one of them stale: the plan writes one
   // batch, and Word fails its sync.
   const near = { sources: { a: { id: "a" }, b: { id: "b" } }, citations: { 1: [{ id: "a" }], 2: [{ id: "b" }] }, settings: { locale: "en-US" } };
-  const { ctx } = context([{ tag: t(1), text: "[9]" }, { tag: t(2), text: "[2]" }], { failSyncAt: [5] });
+  const { ctx } = context([{ tag: t(1), text: "[9]" }, { tag: t(2), text: "[2]" }], { failSyncAt: [7] });
   const session = { renderer, locale: "en-US" };
   const r = await refresh(ctx, session, { store: near });
   // The plan stands, with the whole batch still to write: the queue's

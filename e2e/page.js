@@ -393,7 +393,7 @@ const shape = async () => (await bodyText()).replace(NUMBER, "[#]").replace(/\r+
 async function markerCase(name, paragraphs, want, extra, why) {
   await body(...paragraphs);
   const r = await refresh();
-  const got = { text: await shape(), cites: await citedKeys(), lost: r.lostMarkers ?? [], unknown: (r.unknownMarkers ?? []).map((u) => u.text) };
+  const got = { text: await shape(), cites: await citedKeys(), lost: r.lostMarkers ?? [], unknown: (r.unknownMarkers ?? []).map((u) => u.text), ...(r.error ? { error: r.error } : {}) };
   const more = extra ? await extra(r) : true;
   const ok = (want.text == null || got.text === want.text) && same(got.cites, want.cites) && same(got.lost, want.lost ?? []) && same(got.unknown, want.unknown ?? []) && more === true;
   (why ? (...a) => known(...a, why) : check)(name, ok, { got, want, more });
@@ -1083,7 +1083,139 @@ async function fastpath() {
   await consistent("a fast document with a thread read leaves a consistent document");
 }
 
-const SCENARIOS = { renumber, "renumber-reopen": renumberReopen, fastpath, edit, style, library, main, "main-reopen": mainReopen, template, "template-reopen": templateReopen, markers, sections, "sections-reopen": sectionsReopen };
+// ---- citations in notes, headers and text boxes ------------------------------------
+
+/**
+ * Every citation's text by the name its tag ends in, and the citations of
+ * each story in Word's order, read through Office.js as a person's checks
+ * would: {by: {name: text}, body, footnote, endnote, header, box}.
+ */
+const stories = () => word(async (c) => {
+  const d = c.document;
+  // Word refuses the notes' body of a document without notes.
+  const counts = [d.body.footnotes, d.body.endnotes];
+  for (const n of counts) n.load("items");
+  const secs = d.sections;
+  secs.load("items");
+  await c.sync();
+  const none = { items: [] };
+  const colls = { body: d.body.contentControls, footnote: counts[0].items.length ? d.getFootnoteBody().contentControls : none, endnote: counts[1].items.length ? d.getEndnoteBody().contentControls : none };
+  for (const x of Object.values(colls)) if (x !== none) x.load("items/tag,items/text");
+  const heads = secs.items.map((sec) => { const x = sec.getHeader("Primary").contentControls; x.load("items/tag,items/text"); return x; });
+  const box = d.contentControls.getByTag(CITE_PREFIX + "box1");
+  box.load("items/tag,items/text");
+  await c.sync();
+  const out = { by: {} };
+  const name = (x) => x.tag.slice(CITE_PREFIX.length);
+  for (const [k, x] of Object.entries(colls)) out[k] = x.items.filter(isCite).map((y) => y.text);
+  out.header = heads.map((x) => x.items.filter(isCite).map((y) => y.text).join(" "));
+  out.box = box.items.map((y) => y.text);
+  for (const x of [...Object.values(colls), ...heads, box]) for (const y of x.items.filter(isCite)) out.by[name(y)] ??= y.text;
+  return out;
+});
+/** Each bibliography's entries by their first word. */
+const bibWords = async () => (await bibTexts()).map((b) => b.map((l) => /^\d+\.\s*(\w+)/.exec(l)?.[1]));
+/** The revisions of every story as Word's object model counts them: {type: n}. */
+const allRevisions = async () => {
+  const v = await command('($doc.StoryRanges | ForEach-Object { $s = $_; while ($s) { foreach ($rv in $s.Revisions) { "$($rv.Type)" }; $s = $s.NextStoryRange } }) -join ","');
+  return String(v ?? "").split(",").filter(Boolean).reduce((m, x) => ({ ...m, [REVISION[x] ?? x]: (m[REVISION[x] ?? x] ?? 0) + 1 }), {});
+};
+const noteBody = (kind, i) => async (c) => {
+  const n = c.document.body[kind];
+  n.load("items");
+  await c.sync();
+  return n.items[i].body;
+};
+
+async function notes() {
+  const f = done.first;
+  let s = await stories();
+  const sameBy = (a, b) => same(Object.entries(a).sort(), Object.entries(b).sort());
+  check("the first refresh numbers every story in reading order", sameBy(s.by, { a1: "[1]", fn1: "[2]", c1: "[3]", box1: "[4]", a2: "[1]", en1: "[5]", hd1: "[6]", g2: "[1]", fn2: "[2]", hd2: "[3]" }) && f && !f.error, { by: s.by, error: f?.error });
+  check("each section's bibliography lists its notes, its text box and its header", same(await bibWords(), [["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"], ["Eta", "Theta", "Alpha"]]), await bibWords());
+
+  // Citing with the cursor in a footnote.
+  await word(async (c) => { (await noteBody("footnotes", 0)(c)).getRange("End").select("End"); await c.sync(); });
+  let r = await cite("iota");
+  s = await stories();
+  check("a citation inserted in a footnote takes its place there", same(s.footnote, ["[2]", "[3]", "[2]"]) && same([s.by.c1, s.by.box1, s.by.en1, s.by.hd1], ["[4]", "[5]", "[6]", "[7]"]) && (await bibWords())[0][2] === "Iota", { s, bibs: await bibWords(), error: r?.error });
+
+  // A typed marker in the second footnote.
+  await word(async (c) => { (await noteBody("footnotes", 1)(c)).getRange("End").insertText(" @j", "Replace"); await c.sync(); });
+  r = await refresh();
+  s = await stories();
+  check("a typed marker in a footnote becomes a citation", r.converted === 1 && same(s.footnote.slice(2), ["[2]", "[3]"]) && s.by.hd2 === "[4]", { converted: r.converted, s });
+
+  // The first footnote moved before the first citation, as a cut and paste does.
+  await command(`$t = $doc.Paragraphs(2).Range; $t.Collapse(1); $t.FormattedText = $doc.Footnotes(1).Reference.FormattedText; $doc.Footnotes(2).Reference.Delete() | Out-Null; $doc.Footnotes.Count`);
+  await refresh();
+  s = await stories();
+  check("a footnote moved before an earlier citation renumbers both", same(s.footnote.slice(0, 2), ["[1]", "[2]"]) && same([s.by.a1, s.by.c1, s.by.box1, s.by.a2, s.by.en1, s.by.hd1], ["[3]", "[4]", "[5]", "[3]", "[6]", "[7]"]), s);
+
+  // The only citation of Gamma goes; Beta is cited only in a footnote and stays.
+  await word(async (c) => { const all = c.document.body.contentControls; all.load("items/tag"); await c.sync(); all.items.find((x) => x.tag === CITE_PREFIX + "c1").delete(false); await c.sync(); });
+  r = await refresh();
+  s = await stories();
+  const kept = Object.keys(r.store.citations);
+  check("a source cited only in a footnote is kept and listed", kept.includes("fn1") && !kept.includes("c1") && (await bibWords())[0][0] === "Beta" && s.by.box1 === "[4]", { kept, bibs: await bibWords(), s });
+
+  // A citation in a comment is left alone and named in the pane.
+  await command(`$r = $doc.Paragraphs(5).Range; $cm = $doc.Comments.Add($r, 'See '); $cc = $cm.Range.ContentControls.Add(1); $cc.Tag = '${CITE_PREFIX}cm1'; $cc.Range.Text = '[?]'; $doc.Comments.Count`);
+  r = await refresh();
+  check("a citation in a comment is listed as not managed", /Left as it is, in a comment: \[\?\]/.test($("status").textContent) && same(r.unmanaged?.map((u) => u.place), ["comment"]), { status: $("status").textContent, unmanaged: r.unmanaged });
+  await command("$doc.Comments(1).Delete(); $doc.Comments.Count");
+
+  // The second section's footnote deleted with track changes on: its two citations wait.
+  await command("$doc.TrackRevisions = $true; $doc.Footnotes(2).Reference.Delete() | Out-Null; $doc.TrackRevisions = $false; $doc.Footnotes.Count");
+  r = await refresh();
+  s = await stories();
+  check("a footnote deleted with track changes keeps its citations pending", r.pending === 2 && /2 deleted, waiting for review/.test($("status").textContent) && s.by.g2 === "[1]" && s.by.hd2 === "[2]", { pending: r.pending, status: $("status").textContent, s });
+  await command("foreach ($st in $doc.StoryRanges) { $x = $st; while ($x) { $x.Revisions.AcceptAll(); $x = $x.NextStoryRange } }; $doc.Footnotes.Count");
+  r = await refresh();
+  check("accepted, the deleted footnote's citations leave the store", r.pending === 0 && !Object.keys(r.store.citations).includes("fn2"), { pending: r.pending, kept: Object.keys(r.store.citations) });
+
+  // The first footnote deleted without track changes.
+  await command("$doc.Footnotes(1).Delete(); $doc.Footnotes.Count");
+  r = await refresh();
+  s = await stories();
+  const before = await bibWords();
+  check("a footnote deleted without track changes takes its citations with it", s.footnote.length === 0 && same([s.by.a1, s.by.box1, s.by.a2, s.by.en1, s.by.hd1], ["[1]", "[2]", "[1]", "[3]", "[4]"]) && !Object.keys(r.store.citations).includes("fn1"), { s, kept: Object.keys(r.store.citations), bibs: before, controls: (await controls()).map((x) => x.kind + ":" + x.tag.slice(-6)), status: $("status").textContent });
+
+  // Track changes on: a new first citation; everything else follows untracked.
+  await setTracking("TrackAll");
+  await cursorAfter("One ");
+  await cite("lambda");
+  s = await stories();
+  const revs = await allRevisions();
+  check("with track changes on, only the new citation is tracked, in every story", same(revs, { Added: 1 }) && same([s.by.a1, s.by.box1, s.by.en1, s.by.hd1], ["[2]", "[3]", "[4]", "[5]"]), { revs, s });
+  r = await refresh();
+  check("a refresh with track changes on writes nothing more", r && !r.citations.length && !r.bibs.length && !r.removes.length, r && { c: r.citations.length, b: r.bibs.length });
+  await setTracking("Off");
+  await settled("notes");
+}
+
+async function notesReopen() {
+  const f = done.first;
+  check("the first refresh writes nothing", f && !f.error && !f.citations.length && !f.bibs.length && !f.removes.length, f && { error: f.error, c: f.citations, b: f.bibs?.length });
+  const s = await stories();
+  check("the notes, the text box and the headers keep their numbers", same([s.by.box1, s.by.en1, s.by.hd1, s.by.g2, s.by.hd2], ["[3]", "[4]", "[5]", "[1]", "[2]"]), s);
+  await settled("reopened");
+}
+
+async function notesFast() {
+  const f = done.first;
+  check("a generated document with notes, boxes and headers is current as generated", f && !f.error && !f.citations.length && !f.bibs.length, f && { error: f.error, c: f.citations?.length, b: f.bibs?.length });
+  const fresh = await unused();
+  await cursorAtStart();
+  const d = nextDone();
+  pick(fresh[0]);
+  const r = await d;
+  await idle();
+  check("a new first citation renumbers the text, notes and boxes in one write", r && r.fast === true, r && { fast: r.fast, why: r.fastWhy, work: !!r.work, error: r.error });
+  await consistent("after one write with notes, the document is consistent");
+}
+
+const SCENARIOS = { notes, "notes-reopen": notesReopen, "notes-fast": notesFast, renumber, "renumber-reopen": renumberReopen, fastpath, edit, style, library, main, "main-reopen": mainReopen, template, "template-reopen": templateReopen, markers, sections, "sections-reopen": sectionsReopen };
 
 onReady(async () => {
   const { scenario } = await (await fetch("e2e-config.json", { cache: "no-store" })).json();

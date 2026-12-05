@@ -1,13 +1,14 @@
 // The fast whole-body path of refresh (see word.js): many citations rewritten
 // with one body OOXML write instead of one write per control, verified
-// against the plan, with the per-control path as fallback. Works without
-// Word; the Office.js calls run against the given context.
+// against the plan, with the per-control path as fallback. The body's
+// package holds the footnotes, endnotes and text boxes too, so their
+// citations go in the same write. Works without Word; the Office.js calls
+// run against the given context.
 
-import { CITE_PREFIX, BIB_TAG } from "./model.js";
-import { bookmarkNames, rewriteCitationTexts, runsText } from "./ooxml.js";
-
-const isCite = (cc) => cc.tag?.startsWith(CITE_PREFIX);
-const isOurs = (cc) => isCite(cc) || cc.tag === BIB_TAG;
+import { bookmarkNames, rewriteCitationTexts, runsText, documentControls, linksHeaders } from "./ooxml.js";
+export { linksHeaders };
+import { readLists, idKey } from "./stories.js";
+import { STORIES } from "./order.js";
 
 /** Citations rewritten by one whole-body OOXML write instead of one write per
  * control when at least this many need it. Rewriting the whole body changed
@@ -34,44 +35,55 @@ export function fastEligible({ tracked, bibs, removes, cites, withOthers = false
   return !tracked && (withOthers || (!bibs && !removes)) && cites >= FAST_CITES_MIN;
 }
 
+// The stories whose citations one body write rewrites: the body's package
+// holds the notes and the text boxes beside the main part. Headers are
+// written per control.
+const WHOLE = new Set(["body", "footnote", "endnote", "box"]);
+
 /**
- * Rewrites the citations in `rest` with one body OOXML write, then checks
- * every rewritten control's text against what the plan wants. `planned`
- * are all the plan's citations with their positions, `restCites` those
- * still to write, and `rest` maps them to content control ids. Returns
- * `{left, wrote}`: the citations that still need the per-control path, and
- * whether the body write ran. `left` is all of `rest` when the fast path
- * does not apply or its write fails, and the mismatches when verification
- * finds any. Never throws: the per-control path below writes what is left.
+ * Rewrites the citations in `rest` ([{story, id, tag, runs}]) with one body
+ * OOXML write, then checks every rewritten control's text against what the
+ * plan wants. `items` and `controls` are the refresh's read and `planned`
+ * all the plan's citations with their positions. Returns `{left, wrote}`:
+ * the citations that still need the per-control path, and whether the body
+ * write ran. `left` is all of `rest` when the fast path does not apply or its
+ * write fails, and the mismatches and the headers' citations when it ran.
+ * `why` says why the write did not run. Never throws: the per-control path
+ * below writes what is left.
  */
-export async function fastCites(context, ccs, controls, planned, restCites, rest) {
-  const fallback = { left: rest, wrote: false };
+export async function fastCites(context, session, items, controls, planned, rest) {
+  const fallback = (why) => ({ left: rest, wrote: false, why });
   try {
     const doc = context.document;
     doc.load("changeTrackingMode");
     await context.sync();
-    if (doc.changeTrackingMode !== "Off") return fallback;
+    if (doc.changeTrackingMode !== "Off") return fallback("tracking");
     const oo = doc.body.getOoxml();
     await context.sync();
-    if (bookmarkNames(oo.value).some(personBookmark)) return fallback;
-    const rewrites = new Map(restCites.map((c) => [ccs[c.index].tag, c.runs]));
-    const { xml, applied, skipped } = rewriteCitationTexts(oo.value, rewrites);
-    if (skipped.length || applied.length !== restCites.length) return fallback;
+    if (bookmarkNames(oo.value).some(personBookmark)) return fallback("bookmark");
+    if (linksHeaders(oo.value)) return fallback("linked header");
+    const whole = rest.filter((c) => WHOLE.has(c.story));
+    const rewrites = new Map(whole.map((c) => [c.tag, c.runs]));
+    const { xml, applied, skipped } = rewriteCitationTexts(oo.value, rewrites, { parts: ["/word/document.xml", "/word/footnotes.xml", "/word/endnotes.xml"] });
+    if (skipped.length || applied.length !== whole.length) return fallback(`skipped ${skipped.length}: ${[...new Set(skipped.map((x) => x.reason))].join(", ")}`);
     doc.body.insertOoxml(xml, "Replace");
     await context.sync();
     // Every citation the plan writes, including the fresh ones already
     // written above, reads back as planned; the rest stays as it was.
     const wantRuns = new Map(planned.map((c) => [c.index, runsText(c.runs)]));
-    const want = new Map(ccs.map((cc, i) => [cc.id, wantRuns.has(i) ? wantRuns.get(i) : controls[i].current]));
-    const check = doc.body.contentControls;
-    check.load("items/id,items/tag,items/text");
-    await context.sync();
-    const missing = new Set(check.items
-      .filter((cc) => isOurs(cc) && want.has(cc.id) && want.get(cc.id) !== cc.text)
-      .map((cc) => cc.id));
-    return { left: rest.filter((c) => missing.has(c.id)), wrote: true };
+    const want = new Map(items.map((x, i) => [`${x.story}:${x.id}`, wantRuns.has(i) ? wantRuns.get(i) : controls[i].current]));
+    const { lists } = await readLists(context, session);
+    const now = new Map(STORIES.flatMap((s) => (lists[s] ?? []).filter((x) => x.cc).map((x) => [`${s}:${x.id}`, x.text])));
+    if (whole.some((c) => c.story === "box")) {
+      // Office.js reaches a text box's control slowly: its text comes from the OOXML.
+      const after = doc.body.getOoxml();
+      await context.sync();
+      for (const c of documentControls(after.value).controls) if (c.place === "box") now.set(`box:${idKey(c.id)}`, c.current);
+    }
+    const left = rest.filter((c) => !WHOLE.has(c.story) || now.get(`${c.story}:${c.id}`) !== want.get(`${c.story}:${c.id}`));
+    return { left, wrote: true };
   } catch (e) {
     console.error(e);
-    return fallback;
+    return fallback(String(e?.message ?? e));
   }
 }

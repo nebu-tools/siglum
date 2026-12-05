@@ -100,3 +100,11 @@ test("two copies of one citation share its stored entry", () => {
   const p = plan([cite("1", "[1]"), cite("1", "[1]")], store({ 1: [{ id: "a" }] }), renderer);
   assert.deepEqual([p.citations, p.store, p.cited], [[], null, 2]);
 });
+
+test("a citation in a header comes after the others of its section: it keeps its source's number, a new source is numbered last", () => {
+  const p = plan([cite("h1", "?", { place: "header" }), cite("h2", "?", { place: "header" }), cite("1", "?"), cite("2", "?", { place: "footnote" }), bib(), cite("h3", "?", { place: "header" }), cite("3", "?"), bib()],
+    store({ h1: [{ id: "c" }], h2: [{ id: "b" }], 1: [{ id: "a" }], 2: [{ id: "b" }], h3: [{ id: "a" }], 3: [{ id: "d" }] }), renderer);
+  const text = Object.fromEntries(p.citations.map((c) => [c.index, runsText(c.runs)]));
+  assert.deepEqual(text, { 0: "[3]", 1: "[2]", 2: "[1]", 3: "[2]", 5: "[2]", 6: "[1]" });
+  assert.deepEqual(p.bibs.map((b) => b.entries.map(runsText)), [["1.\ta", "2.\tb", "3.\tc"], ["1.\td", "2.\ta"]]);
+});

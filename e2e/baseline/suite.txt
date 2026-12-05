@@ -28,7 +28,7 @@ ok   main: pmid lookup
 ok   main: a marker group with a page
 ok   main: an unknown key and an e-mail address stay text
 ok   main: main: a second refresh writes nothing
-    Word 16.0 build 16.0.20326, pid 45088, open 0.5 s, pane 26.5 s
+    Word 16.0 build 16.0.20326, pid 8264, open 0.2 s, pane 25.4 s
 ok   main: the saved file holds one store
 ok   main: saved citations are content controls
 ok   main: saved with two bibliographies
@@ -37,7 +37,7 @@ ok   main: saved with two bibliographies
 ok   main-reopen: the first refresh writes nothing
 ok   main-reopen: sources and citations are there
 ok   main-reopen: reopened: a second refresh writes nothing
-    Word 16.0 build 16.0.20326, pid 9072, open 0.3 s, pane 1.9 s
+    Word 16.0 build 16.0.20326, pid 47596, open 0.3 s, pane 2.7 s
 ok   main-reopen: the saved file holds one store
 
 == a template with headings and placeholders
@@ -45,7 +45,8 @@ ok   template: import
 ok   template: a bibliography inserted with track changes on is not tracked
 ok   template: one bibliography per section
 ok   template: a bibliography in a heading or list placeholder is a plain paragraph
-    Word 16.0 build 16.0.20326, pid 50356, open 0.4 s, pane 7.7 s
+ok   template: a bibliography keeps its placeholder's paragraph style
+    Word 16.0 build 16.0.20326, pid 33284, open 0.2 s, pane 8.0 s
 ok   template: the saved file holds one store
 
 == template's result, opened again
@@ -53,7 +54,7 @@ ok   template-reopen: the first refresh writes nothing
 ok   template-reopen: sources and citations are there
 ok   template-reopen: citing goes on
 ok   template-reopen: reopened: a second refresh writes nothing
-    Word 16.0 build 16.0.20326, pid 61736, open 0.4 s, pane 2.9 s
+    Word 16.0 build 16.0.20326, pid 41200, open 0.2 s, pane 3.5 s
 ok   template-reopen: the saved file holds one store
 
 == typed markers next to fields, tracked changes, comments, controls and in long groups
@@ -66,7 +67,8 @@ ok   markers: a no-break space before a marker
 ok   markers: a tab between two markers: two citations
 ok   markers: a caret in a supplement
 ok   markers: a key typed with a combining accent
-KNOWN markers: a comment anchored on the marker  {"got":{"text":"See [#] here.","cites":["a"],"lost":[],"unknown":[]},"want":{"text":"See [#] here.","cites":["a"]},"more":{"comments":0}}
+ok   markers: a comment anchored on the marker
+KNOWN markers: a comment anchored on the marker survives  {"comments":0}
       Word deletes a comment when all of its text goes, and a marker's text is replaced by the citation.
 ok   markers: markers in table cells, the same marker twice in a row
 ok   markers: a marker typed inside a citation or a bibliography entry stays text
@@ -82,7 +84,7 @@ ok   markers: two long groups that begin alike
 ok   markers: two long groups that end alike
 ok   markers: a key of 130 letters outside the basic plane
 ok   markers: a supplement with ^p, ^t, ^? and * while Use wildcards is on
-    Word 16.0 build 16.0.20326, pid 58480, open 0.3 s, pane 20.9 s
+    Word 16.0 build 16.0.20326, pid 40388, open 0.2 s, pane 21.9 s
 ok   markers: the saved file holds one store
 
 == copy, cut and move of citations between sections, tracked moves
@@ -94,9 +96,10 @@ ok   sections: after moving: a second refresh writes nothing
 ok   sections: a tracked move of a paragraph: numbers follow the new order
 ok   sections: with Simple Markup shown, the move needs no writes
 ok   sections: the move stays tracked for review
+ok   sections: tracked changes with a comment, field, text box and deleted paragraph mark read cleanly
 ok   sections: renumbering with track changes on tracks only the new citation
 ok   sections: sections: a second refresh writes nothing
-    Word 16.0 build 16.0.20326, pid 56448, open 0.4 s, pane 20.6 s
+    Word 16.0 build 16.0.20326, pid 23784, open 0.2 s, pane 25.9 s
 ok   sections: the saved file holds one store
 
 == sections' result, opened again
@@ -104,7 +107,7 @@ ok   sections-reopen: the first refresh writes nothing
 ok   sections-reopen: the tracked insertion is still there
 ok   sections-reopen: after accepting, a refresh writes nothing
 ok   sections-reopen: reopened: a second refresh writes nothing
-    Word 16.0 build 16.0.20326, pid 33608, open 0.6 s, pane 3.1 s
+    Word 16.0 build 16.0.20326, pid 41452, open 0.2 s, pane 3.1 s
 ok   sections-reopen: the saved file holds one store
 
 == a document of 300 citations renumbered in batches: a second action, a deletion and a closed pane meanwhile
@@ -112,17 +115,106 @@ ok   renumber: a new first citation is numbered at once, the rest follows in bat
 ok   renumber: a second citation during the renumbering leaves a consistent document
 ok   renumber: a citation deleted during the renumbering leaves a consistent document
 ok   renumber: the stored entries of citations that are gone leave the store
+ok   renumber: an import during renumbering keeps the progress line and settles once
+ok   renumber: an import during the renumbering leaves a consistent document
 ok   renumber: after the pane closed half-way, its first refresh writes the rest
 ok   renumber: after the pane closed half-way, the document is consistent again
-    Word 16.0 build 16.0.20326, pid 68428, open 0.7 s, pane 14.0 s
+    Word 16.0 build 16.0.20326, pid 19144, open 0.3 s, pane 14.6 s
 ok   renumber: the saved file holds one store
 
 == renumber's result, saved while the batches ran, opened again
 ok   renumber-reopen: after the document closed half-way, its first refresh writes the rest
 ok   renumber-reopen: after the document closed half-way, the document is consistent again
-    Word 16.0 build 16.0.20326, pid 71564, open 0.8 s, pane 2.4 s
+    Word 16.0 build 16.0.20326, pid 19332, open 0.3 s, pane 2.7 s
 ok   renumber-reopen: the saved file holds one store
 
-E2E passed: 95 checks.
-1 known defect(s), listed in the README's limits:
-  markers: a comment anchored on the marker
+== a single-section document of 600 citations renumbered in one body write: a text box, a person's bookmark and a comment thread
+ok   fastpath: a 600-citation renumber numbers the new citation first
+ok   fastpath: a 600-citation renumber takes one body write
+ok   fastpath: a 600-citation renumber leaves a consistent document
+ok   fastpath: a text box shape passes the renumber unchanged
+ok   fastpath: a renumber with a text box takes one body write
+ok   fastpath: a renumber with a text box leaves a consistent document
+ok   fastpath: a person's bookmark survives the renumber
+ok   fastpath: a renumber with a person's bookmark skips the body write
+ok   fastpath: a renumber with a person's bookmark leaves a consistent document
+KNOWN fastpath: a reply in the comment thread  "unsupported"
+      Word without modern comment replies
+ok   fastpath: tracked changes with a comment thread read cleanly
+ok   fastpath: a fast document with a thread read leaves a consistent document
+    Word 16.0 build 16.0.20326, pid 33328, open 0.4 s, pane 19.5 s
+ok   fastpath: the saved file holds one store
+ok   fastpath: the person's bookmark is saved
+ok   fastpath: the text box text is saved
+
+== citing, then editing the citation's locator in the pane and removing it
+ok   edit: citing works in the edit scenario
+ok   edit: the pane shows the edit UI in a citation
+ok   edit: the editor lists the cited source
+ok   edit: an edited locator prints
+ok   edit: an edited suffix appends
+ok   edit: removing the only item deletes the citation
+ok   edit: an edited document stays consistent
+    Word 16.0 build 16.0.20326, pid 1792, open 0.3 s, pane 5.3 s
+ok   edit: the saved file holds one store
+
+== citing, switching to APA and back, omitting the author meanwhile
+ok   style: citing works in the style scenario
+ok   style: APA renders the citation author-date
+ok   style: the pane shows the edit UI in the style scenario
+ok   style: omitting the author leaves the year
+ok   style: switching back restores the numbered citation
+ok   style: a style change leaves a consistent document
+    Word 16.0 build 16.0.20326, pid 47680, open 0.2 s, pane 6.1 s
+ok   style: the saved file holds one store
+
+== citing, damaging the stored data, restoring the backup, then unlinking
+ok   library: citing works in the library scenario
+ok   library: a cited document stays consistent
+ok   library: a damaged store fails refreshes
+ok   library: a damaged store offers its backup
+ok   library: restoring brings the citations back
+ok   library: a restored document stays consistent
+ok   library: unlinking removes the citations
+ok   library: unlinking keeps the citation texts
+ok   library: unlinking removes the store
+ok   library: an unlinked document stays consistent
+    Word 16.0 build 16.0.20326, pid 34484, open 0.2 s, pane 6.3 s
+ok   library: the saved file holds no store
+
+== citations in footnotes, an endnote, a text box and headers, in two sections: citing, a typed marker, moving and deleting notes, track changes, a comment
+ok   notes: the first refresh numbers every story in reading order
+ok   notes: each section's bibliography lists its notes, its text box and its header
+ok   notes: a citation inserted in a footnote takes its place there
+ok   notes: a typed marker in a footnote becomes a citation
+ok   notes: a footnote moved before an earlier citation renumbers both
+ok   notes: a source cited only in a footnote is kept and listed
+ok   notes: a citation in a comment is listed as not managed
+ok   notes: a footnote deleted with track changes keeps its citations pending
+ok   notes: accepted, the deleted footnote's citations leave the store
+ok   notes: a footnote deleted without track changes takes its citations with it
+ok   notes: with track changes on, only the new citation is tracked, in every story
+ok   notes: a refresh with track changes on writes nothing more
+ok   notes: notes: a second refresh writes nothing
+    Word 16.0 build 16.0.20326, pid 37916, open 0.2 s, pane 15.2 s
+ok   notes: the saved file holds one store
+ok   notes: the saved endnote, text box and headers hold their numbers
+
+== notes' result, opened again
+ok   notes-reopen: the first refresh writes nothing
+ok   notes-reopen: the notes, the text box and the headers keep their numbers
+ok   notes-reopen: reopened: a second refresh writes nothing
+    Word 16.0 build 16.0.20326, pid 19328, open 0.3 s, pane 2.7 s
+ok   notes-reopen: the saved file holds one store
+
+== a generated document of 1,100 citations in two sections with footnotes, endnotes, text boxes and headers, renumbered in one write
+ok   notes-fast: a generated document with notes, boxes and headers is current as generated
+ok   notes-fast: a new first citation renumbers the text, notes and boxes in one write
+ok   notes-fast: after one write with notes, the document is consistent
+    Word 16.0 build 16.0.20326, pid 39980, open 0.7 s, pane 7.4 s
+ok   notes-fast: the saved file holds one store
+
+E2E passed: 164 checks.
+2 known defect(s), listed in the README's limits:
+  markers: a comment anchored on the marker survives
+  fastpath: a reply in the comment thread

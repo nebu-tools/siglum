@@ -9,22 +9,15 @@ import {
   emptyStore, storeToXml, storeFromXml, newId, citeTitle, findMarkers, mayTouch, plan, paragraphsOf, resolveStyle,
 } from "./model.js";
 import { documentText, UserError } from "./messages.js";
-import { controlTexts, paragraphStyle, OoxmlError, runXml, runsText, escapeXml } from "./ooxml.js";
+import { paragraphStyle, runXml, runsText, escapeXml } from "./ooxml.js";
 import { fastEligible, fastCites } from "./fast.js";
+import { isCite, isOurs, readControls, readLists, findControls, resolveControls, reachesStories, idKey, signatureOf as signatureOfLists, signature as storySignature } from "./stories.js";
+import { followOrder, STORIES } from "./order.js";
+
+export { readControls };
 
 // Hanging indent of bibliography entries, in points (1 cm).
 const HANG = 28.35;
-
-const isCite = (cc) => cc.tag?.startsWith(CITE_PREFIX);
-const isOurs = (cc) => isCite(cc) || cc.tag === BIB_TAG;
-
-/**
- * The content controls that can hold citations and bibliographies. Citations
- * in footnotes and endnotes would be added here.
- */
-function citationControls(context) {
-  return context.document.body.contentControls;
-}
 
 // The store's custom XML part, as openStore found it in a request context.
 const storePart = new WeakMap();
@@ -134,63 +127,14 @@ export async function unlinkDocument(context, session) {
   const parts = [NS, BACKUP_NS].map((ns) => context.document.customXmlParts.getByNamespace(ns));
   for (const p of parts) p.load("items");
   await context.sync();
+  const read = await readControls(context, session, { force: true });
+  await resolveControls(context, session, read, read.items.map((_, i) => i));
   for (const p of parts) for (const part of p.items) part.delete();
-  const all = context.document.body.contentControls;
-  all.load("items/tag");
-  await context.sync();
   await writeUntracked(context, () => {
-    for (const cc of all.items) if (isOurs(cc)) cc.delete(true);
+    for (const x of read.items) x.cc?.delete(true);
   });
+  session.order = null;
   return refresh(context, session);
-}
-
-/**
- * Citations and bibliographies in document order, with their texts
- * `current` and `original`: with tracked changes accepted and rejected.
- *
- * Without tracked changes a control's `text` is both, and that is all there
- * is to read. With tracked changes, `text` follows how Word shows them ("All
- * Markup" keeps deleted text in it, "Simple Markup" leaves it out), and
- * getReviewedText costs about 90 ms per control in a large document and
- * gives a moved text both ways. So then the texts come from the body's OOXML,
- * which says what is inserted, deleted and moved, in one read.
- *
- * Throws an OoxmlError, before anything is written, when the OOXML is not
- * well-formed or its controls are not the ones Word lists, in number and in
- * the order of their tags: then the texts cannot be trusted, and a citation
- * read as empty would be removed.
- */
-export async function readControls(context) {
-  const all = citationControls(context);
-  all.load("items/tag,items/title,items/id,items/text,items/placeholderText");
-  await context.sync();
-  let tracked = true;
-  try {
-    const changes = context.document.body.getTrackedChanges();
-    changes.load("items");
-    await context.sync();
-    tracked = changes.items.length > 0;
-  } catch {
-    // Word cannot list a document's tracked changes when one of them is a move.
-  }
-  const ccs = all.items.filter(isOurs);
-  // An emptied control shows its placeholder: like the reviewed texts below,
-  // that reads as no text.
-  const shown = (cc) => (cc.placeholderText && cc.text === cc.placeholderText ? "" : cc.text);
-  let texts = ccs.map((cc) => ({ current: shown(cc), original: shown(cc) }));
-  if (tracked) {
-    const ooxml = context.document.body.getOoxml();
-    await context.sync();
-    const ours = controlTexts(ooxml.value).filter((c) => isOurs(c));
-    if (ours.length !== ccs.length || ours.some((c, i) => c.tag !== ccs[i].tag)) {
-      throw new OoxmlError("error.ooxmlMismatch", { listed: ccs.length, read: ours.length });
-    }
-    texts = ours;
-  }
-  const controls = ccs.map((cc, i) => (isCite(cc)
-    ? { kind: "cite", tag: cc.tag, title: cc.title, current: texts[i].current, original: texts[i].original }
-    : { kind: "bib", current: texts[i].current }));
-  return { ccs, controls, all: all.items, tracked };
 }
 
 function setFont(range, run) {
@@ -245,7 +189,12 @@ async function prepareBibliographies(context, bibs) {
   return () => {
     for (const { b, cc, ps, style } of all) {
       if (cc.isNullObject) continue;
-      if (!b.hunks || ps.items.length !== b.paragraphs) {
+      // Word can drop the whole control when its last paragraph is deleted
+      // (seen before a section break), so trailing paragraphs go as one
+      // range that ends before the last paragraph mark. With none to keep in
+      // front of them, the bibliography is written whole.
+      const dropsAll = b.hunks?.some((h) => h.at + h.remove === ps.items.length && h.at + Math.min(h.remove, h.insert.length) === 0);
+      if (!b.hunks || ps.items.length !== b.paragraphs || dropsAll) {
         cc.getRange("Content").insertOoxml(entriesOoxml(b.entries, style), "Replace");
         continue;
       }
@@ -265,7 +214,13 @@ async function prepareBibliographies(context, bibs) {
         if (after === ps.items.length - 1) extra.forEach(add("End"));
         else if (after < 0) [...extra].reverse().forEach(add("Start"));
         else [...extra].reverse().forEach(add("After"));
-        for (let t = h.at + keep; t < h.at + h.remove; t++) ps.items[t].delete();
+        const from = h.at + keep;
+        const to = h.at + h.remove;
+        if (to > from && to === ps.items.length) {
+          ps.items[from - 1].getRange("Content").getRange("End").expandTo(ps.items[to - 1].getRange("Content").getRange("End")).delete();
+        } else {
+          for (let t = from; t < to; t++) ps.items[t].delete();
+        }
       }
     }
   };
@@ -330,30 +285,49 @@ export const CHUNK = 30;
  */
 export async function refresh(context, session, { fresh = [], store } = {}) {
   store = store ?? await openStore(context, session);
-  const { ccs, controls, all, tracked } = await readControls(context);
+  let read = await readControls(context, session);
   const { locale } = store.settings;
   const opts = { locale, bibEmpty: documentText(locale).bibEmpty };
-  let p = plan(controls, store, session.renderer, opts);
-  if (p.store && Object.keys(p.store.citations).length < Object.keys(store.citations).length) {
-    // Before stored citations go, keep those of controls in footnotes, headers and text boxes.
-    const everywhere = context.document.contentControls;
-    everywhere.load("items/tag");
-    await context.sync();
-    const inBody = new Set(ccs.map((cc) => cc.tag));
-    const elsewhere = everywhere.items.filter((cc) => isCite(cc) && !inBody.has(cc.tag)).map((cc) => cc.tag.slice(CITE_PREFIX.length));
-    if (elsewhere.length) p = plan(controls, store, session.renderer, { ...opts, elsewhere });
+  const planFrom = (r) => plan(r.controls, store, session.renderer, { ...opts, elsewhere: r.unmanaged.map((u) => u.id) });
+  // Stored entries of citations in comments and in text boxes Word does not
+  // list are kept from the last OOXML read; readControls reads it again when
+  // a comment comes or goes.
+  let p = planFrom(read);
+  const freshIds = new Set(fresh.map((id) => idKey(id)));
+  const missingFresh = freshIds.size && ![...freshIds].every((id) => read.items.some((x) => x.id === id));
+  const prunes = Boolean(p.store && Object.keys(store.citations).some((id) => !(id in p.store.citations)));
+  if (!read.ooxml && (missingFresh || prunes)) {
+    // A citation may have been added or moved where the lists do not reach,
+    // such as a text box or an existing comment.
+    read = await readControls(context, session, { force: true, lists: read.lists });
+    p = planFrom(read);
   }
+  // A text box's control is found when it needs a write. One that Word does
+  // not list leaves the plan, which is made again without it.
+  const isFresh = (i) => freshIds.has(read.items[i].id);
+  const touch = (q) => [...q.removes, ...q.citations.filter((c) => isFresh(c.index) || !fastEligible({ tracked: read.tracked, bibs: q.bibs.length, removes: q.removes.length, cites: q.citations.length, withOthers: true })).map((c) => c.index)];
+  const lost = await resolveControls(context, session, read, touch(p));
+  if (lost.length) {
+    const gone = new Set(lost);
+    const keep = (_, i) => !gone.has(i);
+    read = { ...read, items: read.items.filter(keep), controls: read.controls.filter(keep), unmanaged: [...read.unmanaged, ...lost.map((i) => ({ place: "box", id: read.items[i].tag.slice(CITE_PREFIX.length), text: read.controls[i].current }))] };
+    p = planFrom(read);
+    await resolveControls(context, session, read, touch(p));
+  }
+  const { items, controls, tracked } = read;
+  const ccs = items.map((x) => x.cc);
   const bibs = p.bibs.map((b) => ({ id: ccs[b.index].id, entries: b.entries, hunks: b.hunks, paragraphs: paragraphsOf(controls[b.index].current).length }));
   const writeBibs = await prepareBibliographies(context, bibs);
-  const own = p.citations.filter((c) => fresh.includes(ccs[c.index].id));
+  const own = p.citations.filter((c) => isFresh(c.index) && ccs[c.index]);
   for (const c of own) writeRuns(ccs[c.index], c.runs);
   if (p.store) await saveStore(context, p.store);
   else if (own.length) await context.sync();
   const restCites = p.citations.filter((c) => !own.includes(c));
-  let rest = restCites.map((c) => ({ id: ccs[c.index].id, runs: c.runs }));
+  let rest = restCites.map((c) => ({ story: items[c.index].story, id: items[c.index].id, tag: items[c.index].tag, runs: c.runs }));
   const total = rest.length;
   // Whether the body write ran: the e2e suite asserts on it.
   let fast = false;
+  let fastWhy = null;
   if (total || bibs.length || p.removes.length) {
     if (fastEligible({ tracked, bibs: bibs.length, removes: p.removes.length, cites: total, withOthers: true })) {
       // Bibliographies and leftovers go first through the existing path, so
@@ -365,9 +339,10 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
           writeBibs();
         });
       }
-      const out = await fastCites(context, ccs, controls, p.citations, restCites, rest);
+      const out = await fastCites(context, session, items, controls, p.citations, rest);
       rest = out.left;
       fast = out.wrote;
+      fastWhy = out.why ?? null;
     } else {
       await writeUntracked(context, () => {
         for (const i of p.removes) ccs[i].delete(false);
@@ -375,11 +350,17 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
       });
     }
   }
+  // A text box's citation keeps, until the next OOXML read, the text written to it.
+  const written = new Map(p.citations.map((c) => [`${items[c.index].story}:${items[c.index].id}`, runsText(c.runs)]));
+  for (const o of session.order ?? []) if (o.story === "box" && written.has(`box:${o.id}`)) o.text = written.get(`box:${o.id}`);
   const work = { citations: rest, total, done: total - rest.length };
   // The order of the controls as this refresh leaves it, for the watcher.
   // Text writes change no tags, so this also holds when the first batch below fails.
-  const removed = new Set(p.removes.map((i) => ccs[i]));
-  const signature = all.filter((cc) => !removed.has(cc)).map((cc) => cc.tag).join("|");
+  const removed = new Set(p.removes.map((i) => items[i]));
+  if (removed.size) session.order = session.order.filter((o) => ![...removed].some((x) => x.story === o.story && x.id === o.id));
+  const left = Object.fromEntries(Object.entries(read.lists.lists).map(([s, xs]) => [s, xs.filter((x) => !removed.has(x))]));
+  const signature = signatureOfLists(left);
+  const result = { ...p, store: p.store ?? store, signature, fast, fastWhy, unmanaged: read.unmanaged };
   if (rest.length) {
     // The first batch runs here, before the queue sees the plan: a failure
     // leaves the work untouched for the queue's batches, which plan again
@@ -388,26 +369,23 @@ export async function refresh(context, session, { fresh = [], store } = {}) {
       await writeChunk(context, work);
     } catch (e) {
       console.error(e);
-      return { ...p, store: p.store ?? store, work, signature, fast };
+      return { ...result, work };
     }
   }
-  return { ...p, store: p.store ?? store, work: work.citations.length ? work : null, signature, fast };
+  return { ...result, work: work.citations.length ? work : null };
 }
 
 /**
- * Writes the next batch of `work.citations` untracked, by content control id,
- * and takes them off the list. A control that is gone meanwhile is skipped.
+ * Writes the next batch of `work.citations` untracked, in whatever story
+ * each is, and takes them off the list. A control that is gone meanwhile is
+ * skipped.
  */
 export async function writeChunk(context, work, size = CHUNK) {
   const batch = work.citations.slice(0, size);
-  const ccs = batch.map((c) => {
-    const cc = context.document.body.contentControls.getByIdOrNullObject(c.id);
-    cc.load("id");
-    return cc;
-  });
+  const found = findControls(context, batch);
   // The controls are found in the same sync that reads the track-changes mode.
   await writeUntracked(context, () => {
-    batch.forEach((c, i) => { if (!ccs[i].isNullObject) writeRuns(ccs[i], c.runs); });
+    found().forEach((cc, i) => { if (cc) writeRuns(cc, batch[i].runs); });
   });
   work.citations = work.citations.slice(batch.length);
   work.done += batch.length;
@@ -446,9 +424,10 @@ export async function citationAtCursor(context, session) {
  */
 export async function editCitation(context, session, id, items, { store } = {}) {
   store = store ?? await openStore(context, session);
-  const { ccs } = await readControls(context);
-  const at = ccs.findIndex((cc) => cc.tag === CITE_PREFIX + id);
-  if (at < 0) throw new UserError("error.noSuchCitation");
+  const read = await readControls(context, session);
+  const at = read.items.findIndex((x) => x.tag === CITE_PREFIX + id);
+  if (at < 0 || (await resolveControls(context, session, read, [at])).length) throw new UserError("error.noSuchCitation");
+  const ccs = read.items.map((x) => x.cc);
   if (!items.length) {
     await writeUntracked(context, () => { ccs[at].delete(false); });
     return refresh(context, session, { store });
@@ -464,8 +443,11 @@ export async function editCitation(context, session, id, items, { store } = {}) 
  * so a click on [3] and a pick gives [3,4]. With track changes on they become a
  * citation of their own right after it, which review can reject on its own.
  *
- * The new citation gets its number first, from the order of the citations'
- * tags, and `onVisible` is called; then refresh brings the rest up to date.
+ * The cursor may be in the body, a note, a header or a text box. A new
+ * citation in the body gets its number first, from the order of the tags in
+ * each story and the reading order the last refresh left, and `onVisible`
+ * is called; then refresh brings the rest up to date. Anywhere else, or
+ * where that order leaves a doubt, refresh gives the number.
  */
 export async function insertCitation(context, session, items, { onVisible } = {}) {
   const store = await openStore(context, session);
@@ -493,20 +475,23 @@ export async function insertCitation(context, session, items, { onVisible } = {}
   const { locale } = store.settings;
   tagCitation(cc, id, all, documentText(locale));
   cc.load("id");
-  const tags = citationControls(context);
-  tags.load("items/tag,items/title,items/id");
   await context.sync();
   const next = { ...store, citations: { ...store.citations, [id]: all } };
   // Its number, from the order of the tags alone: texts cost twice as much to read.
-  const ours = tags.items.filter(isOurs);
-  const at = ours.findIndex((x) => x.id === cc.id);
-  const quick = ours.map((x) => (isCite(x) ? { kind: "cite", tag: x.tag, title: x.title, current: CITE_NEW, original: CITE_NEW } : { kind: "bib", current: "" }));
-  const first = plan(quick, next, session.renderer, { locale }).citations.find((c) => c.index === at);
-  if (first) writeRuns(cc, first.runs);
+  const { lists } = await readLists(context, session, { texts: false });
+  const order = followOrder(session.order, Object.fromEntries(STORIES.map((s) => [s, (lists[s] ?? []).map((x) => x.id)])));
+  if (order) {
+    const byId = new Map(STORIES.flatMap((s) => (lists[s] ?? []).map((x) => [`${s}:${x.id}`, x])));
+    const ours = order.map((o) => byId.get(`${o.story}:${o.id}`));
+    const at = ours.findIndex((x) => x.cc && x.cc.id === cc.id);
+    const quick = ours.map((x) => (isCite(x) ? { kind: "cite", tag: x.tag, title: x.title, current: CITE_NEW, original: CITE_NEW, place: x.story } : { kind: "bib", current: "" }));
+    const first = plan(quick, next, session.renderer, { locale }).citations.find((c) => c.index === at);
+    if (first) writeRuns(cc, first.runs);
+  }
   cc.getRange("After").select("End");
   // The number, the cursor and the store go to Word in one batch.
   await saveStore(context, next);
-  onVisible?.();
+  if (order) onVisible?.();
   return refresh(context, session, { fresh: [cc.id], store: next });
 }
 
@@ -599,34 +584,68 @@ function occurrences(text, needle) {
  * paragraphs with an "@" are read, and the controls only when there is a marker. A group whose
  * range does not read exactly as the paragraph's text does is lost, and so is
  * one that reaches into or over a citation or a bibliography, so nothing is
- * replaced on a guess. All this takes four syncs.
+ * replaced on a guess.
+ *
+ * It searches the body, the footnotes, the endnotes and every section's
+ * headers and footers, unless the host does not reach them (`session.reach`)
+ * or there is no session. Text boxes are not searched. In the body alone all
+ * this takes four syncs; the other stories add one, and three more for each
+ * that holds an "@".
  */
-export async function locateMarkers(context) {
-  const body = context.document.body;
-  const probe = body.search("@", { matchCase: true });
-  probe.load("items");
+export async function locateMarkers(context, session = { reach: { stories: false } }) {
+  const doc = context.document;
+  const bodies = [doc.body];
+  if (reachesStories(session)) {
+    // Word refuses the notes' body of a document without notes: count them first.
+    const notes = [doc.body.footnotes, doc.body.endnotes];
+    for (const n of notes) n.load("items");
+    const sections = doc.sections;
+    sections.load("items");
+    await context.sync();
+    if (notes[0].items.length) bodies.push(doc.getFootnoteBody());
+    if (notes[1].items.length) bodies.push(doc.getEndnoteBody());
+    for (const sec of sections.items) for (const kind of ["Primary", "FirstPage", "EvenPages"]) bodies.push(sec.getHeader(kind), sec.getFooter(kind));
+  }
+  const probes = bodies.map((b) => { const r = b.search("@", { matchCase: true }); r.load("items"); return r; });
   await context.sync();
-  if (!probe.items.length) return { markers: [], lost: [] };
+  const markers = [];
+  const lost = [];
+  // A linked header is searched once for each section that shows it: its paragraphs count once.
+  const seen = new Set();
+  for (let i = 0; i < bodies.length; i++) {
+    if (!probes[i].items.length) continue;
+    const r = await locateIn(context, bodies[i], probes[i].items, i ? seen : null);
+    markers.push(...r.markers);
+    lost.push(...r.lost);
+  }
+  return { markers, lost };
+}
 
+/** locateMarkers in one body, whose search for "@" found `hits`. Outside the main body, `seen` holds the paragraphs read before. */
+async function locateIn(context, body, hits, seen) {
   // Only the paragraphs that hold an "@" are read: a document with a few
   // e-mail addresses does not pay for reading all of its text.
   let paragraphs;
-  if (probe.items.length > PARAGRAPHS_MAX) {
+  if (!seen && hits.length > PARAGRAPHS_MAX) {
     paragraphs = body.paragraphs;
     paragraphs.load("items/text");
     await context.sync();
     paragraphs = paragraphs.items;
   } else {
-    const each = probe.items.map((r) => { const p = r.paragraphs.getFirst(); p.load("text"); return p; });
+    const each = hits.map((r) => { const p = r.paragraphs.getFirst(); p.load(seen ? "text,uniqueLocalId" : "text"); return p; });
     const same = each.map((p, i) => (i ? p.getRange("Whole").compareLocationWith(each[i - 1].getRange("Whole")) : null));
     await context.sync();
     paragraphs = each.filter((p, i) => !i || same[i].value !== "Equal");
+    if (seen) {
+      paragraphs = paragraphs.filter((p) => !seen.has(p.uniqueLocalId));
+      for (const p of paragraphs) seen.add(p.uniqueLocalId);
+    }
   }
   const lost = [];
   const groups = [];
   const marked = paragraphs.filter((p) => p.text.includes("@")).map((p) => ({ p, groups: findMarkers(p.text) })).filter((x) => x.groups.length);
   if (!marked.length) return { markers: [], lost: [] };
-  const controls = citationControls(context);
+  const controls = body.contentControls;
   controls.load("items/tag,items/text");
   for (const { p, groups: found } of marked) {
     const searches = new Map();
@@ -682,7 +701,7 @@ export async function locateMarkers(context) {
  */
 export async function convertMarkers(context, session) {
   const store = await openStore(context, session);
-  const { markers, lost } = await locateMarkers(context);
+  const { markers, lost } = await locateMarkers(context, session);
   const text = documentText(store.settings.locale);
   const citations = { ...store.citations };
   const made = [];
@@ -733,9 +752,6 @@ export async function setStyle(context, session, id) {
  * A cheap fingerprint of the content controls' order, to notice deletions and
  * pastes. It takes every tag as it is, so it needs no knowledge of formats.
  */
-export async function signature(context) {
-  const all = citationControls(context);
-  all.load("items/tag");
-  await context.sync();
-  return all.items.map((cc) => cc.tag).join("|");
+export async function signature(context, session = {}) {
+  return storySignature(context, session);
 }
