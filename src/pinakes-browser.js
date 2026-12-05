@@ -7,16 +7,25 @@ let pending = null;
 /** Loads the Pinakes WebAssembly module once and caches the result. */
 export function loadPinakes() {
   if (instance) return Promise.resolve(instance);
-  pending ??= load(new URL("pinakes_wasm_bg.wasm", location.href)).then(
-    (api) => {
-      instance = api;
-      return api;
-    },
-    (err) => {
-      pending = null;
-      throw err;
-    },
-  );
+  // Fetch the .wasm bytes before calling `pinakes/web`'s `load(...)` so a
+  // transient network failure does not permanently cache a rejected promise
+  // inside `pinakes/web`.
+  pending ??= fetch(new URL("pinakes_wasm_bg.wasm", location.href))
+    .then((res) => {
+      if (!res.ok) throw new Error(`Failed to load Pinakes WebAssembly (${res.status})`);
+      return res.arrayBuffer();
+    })
+    .then((bytes) => load(bytes))
+    .then(
+      (api) => {
+        instance = api;
+        return api;
+      },
+      (err) => {
+        pending = null;
+        throw err;
+      },
+    );
   return pending;
 }
 

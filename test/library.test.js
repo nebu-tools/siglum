@@ -175,3 +175,48 @@ test("exported sources round-trip through CSL-JSON, BibTeX and RIS", async () =>
   assert.equal(fromRis[0].id, "a");
   assert.equal(fromRis[1].id, "b");
 });
+
+test("numeric CSL-JSON keys and Unicode BibTeX keys round-trip cleanly", async () => {
+  const numericSources = {
+    2020: { id: "2020", type: "book", title: "A book" },
+  };
+  const jsonOut = await exportLibrary(numericSources);
+  const reimported = await parseLibrary(jsonOut.text, jsonOut.name);
+  assert.equal(reimported.length, 1);
+  assert.equal(reimported[0].id, "2020");
+
+  const unicodeSources = {
+    café: { id: "café", type: "book", title: "Coffee Notes" },
+  };
+  const bibOut = await exportLibrary(unicodeSources, "bibtex");
+  assert.match(bibOut.text, /@book\{café,/);
+  const fromBib = await parseLibrary(bibOut.text, bibOut.name);
+  assert.equal(fromBib[0].id, "café");
+});
+
+test("browser Pinakes loader recovers after a transient fetch failure", async () => {
+  const fs = await import("node:fs");
+  const wasmBytes = fs.readFileSync(new URL("../node_modules/pinakes/pkg/pinakes_wasm_bg.wasm", import.meta.url));
+  const origFetch = globalThis.fetch;
+  const origLocation = globalThis.location;
+  let calls = 0;
+  globalThis.location = { href: "https://localhost:3000/taskpane.html" };
+  globalThis.fetch = async () => {
+    calls++;
+    if (calls === 1) throw new TypeError("transient network error");
+    return new Response(wasmBytes, { status: 200, headers: { "content-type": "application/wasm" } });
+  };
+  try {
+    const { loadPinakes: loadBrowser, getPinakes } = await import("../src/pinakes-browser.js");
+    await assert.rejects(() => loadBrowser(), /transient network error/);
+    assert.equal(getPinakes(), null);
+    const api = await loadBrowser();
+    assert.equal(calls, 2);
+    assert.equal(typeof api.read, "function");
+    assert.equal(getPinakes(), api);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (origLocation === undefined) delete globalThis.location;
+    else globalThis.location = origLocation;
+  }
+});

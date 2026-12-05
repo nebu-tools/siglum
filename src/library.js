@@ -13,8 +13,6 @@ const FORMAT_BY_EXT = {
   nbib: "medline",
   xml: "pubmed-xml",
   csv: "csv",
-  yml: "hayagriva",
-  yaml: "hayagriva",
 };
 
 const EXT_BY_FORMAT = {
@@ -42,12 +40,13 @@ export async function parseLibrary(text, name = "") {
     throw new Error(errors.map((d) => d.message).join("; "));
   }
   if (!read.references.length) return [];
+  const isCslJson = read.format === "csl-json";
   const normalised = pinakes.normalise(read.references).references;
   const keyed = pinakes.assignKeys(normalised);
   return normalised.map((ref, i) => {
     const { "citation-key": existingKey, ...rest } = ref;
     const rawId = ref.id == null ? "" : String(ref.id);
-    const keepId = rawId && !/^\d+$/.test(rawId) && KEY_RE.test(rawId.normalize("NFC"));
+    const keepId = rawId && (isCslJson || !/^\d+$/.test(rawId)) && KEY_RE.test(rawId.normalize("NFC"));
     const id = existingKey || (keepId ? rawId : keyed[i]["citation-key"] || rawId);
     return id ? { ...rest, id: String(id) } : rest;
   });
@@ -64,7 +63,10 @@ export async function exportLibrary(sources, format = "csl-json") {
     return { name: "siglum-sources.json", text: JSON.stringify(list, null, 2) + "\n" };
   }
   const pinakes = await loadPinakes();
-  const written = pinakes.write(list, format);
+  const prepared = list.map((item) =>
+    item.id && !item["citation-key"] ? { ...item, "citation-key": String(item.id) } : item,
+  );
+  const written = pinakes.write(prepared, format);
   const ext = EXT_BY_FORMAT[format] ?? "txt";
   return { name: `siglum-sources.${ext}`, text: written.text, diagnostics: written.diagnostics };
 }
