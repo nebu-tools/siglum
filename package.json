@@ -18,7 +18,7 @@
     "e2e": "node e2e/run.mjs"
   },
   "dependencies": {
-    "citeproc": "2.4.63",
+    "citeproc": "2.5.0",
     "pinakes": "https://github.com/nebu-tools/pinakes/releases/download/v0.1.0/pinakes-0.1.0.tgz",
     "saxes": "6.0.0"
   },
