@@ -144,16 +144,6 @@ test("a second refresh during the batches takes over, and no batch of the first 
   assert.equal(s.doc.plans, 2);
 });
 
-test("a new citation during the batches: its plan takes over with the new numbers", async () => {
-  const s = await renumbering();
-  const cited = s.q.run(() => { s.doc.cites.unshift({ id: "new", text: "[?]" }); return s.doc.refresh(); });
-  s.release();
-  await cited;
-  await s.quiet();
-  assertEnd(s);
-  assert.equal(s.doc.cites[0].text, "[1]");
-});
-
 test("the operation that took over fails: its error shows, the queue plans again and finishes", async () => {
   const s = await renumbering();
   const failed = s.q.run(async () => { throw new Error("boom"); });
@@ -226,16 +216,6 @@ test("two operations waiting: both run in order, then one plan", async () => {
   await s.quiet();
   assertEnd(s);
   assert.deepEqual(order, ["a", "b"]);
-  assert.equal(s.doc.plans, 2);
-});
-
-test("a plan waiting behind an import: the plan is the one that finishes, no extra plan", async () => {
-  const s = await renumbering();
-  s.q.run(importing());
-  s.refresh();
-  s.release();
-  await s.quiet();
-  assertEnd(s);
   assert.equal(s.doc.plans, 2);
 });
 

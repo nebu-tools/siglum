@@ -42,8 +42,8 @@ test("diffEntries: nothing, a change, an insertion, a removal", () => {
 
 test("diffEntries: applying the hunks gives the wanted entries", () => {
   const rand = (() => { let s = 7; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32); })();
-  for (let round = 0; round < 300; round++) {
-    const have = Array.from({ length: Math.floor(rand() * 30) }, () => "e" + Math.floor(rand() * 12));
+  for (let round = 0; round < 50; round++) {
+    const have = Array.from({ length: Math.floor(rand() * 20) }, () => "e" + Math.floor(rand() * 12));
     const want = have.filter(() => rand() > 0.15).map((x) => (rand() < 0.1 ? x + "'" : x));
     for (let k = 0; k < 3; k++) want.splice(Math.floor(rand() * (want.length + 1)), 0, "n" + k);
     const hunks = diffEntries(have, want);

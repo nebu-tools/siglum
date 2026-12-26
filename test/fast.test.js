@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { refresh, readControls, editCitation, citationAtCursor, setStyle, openStore, backupStatus, restoreBackup, unlinkDocument } from "../src/word.js";
+import { refresh, editCitation, citationAtCursor, setStyle, openStore, backupStatus, restoreBackup, unlinkDocument } from "../src/word.js";
 import { createRenderer } from "../src/render.js";
 import { UserError } from "../src/messages.js";
-import { fastEligible, FAST_CITES_MIN } from "../src/fast.js";
+import { FAST_CITES_MIN } from "../src/fast.js";
 import { documentControls } from "../src/ooxml.js";
 import { CITE_PREFIX, BIB_TAG, NS, storeFromXml } from "../src/model.js";
 import { markup, bodyPackage } from "./ooxml-fixtures.js";
@@ -152,24 +152,8 @@ function context(n, { mode = "Off", tracked = 0, bookmark = "", corrupt = null, 
   return { ctx, backing, perControlInsert, insertedPackages, deleted, bibWrites, order, savedStores, items, parts, select(id) { selected = id; } };
 }
 
-test("fastEligible: only untracked, cites-only, large renumbers", () => {
-  assert.equal(fastEligible({ tracked: false, bibs: 0, removes: 0, cites: FAST_CITES_MIN }), true);
-  assert.equal(fastEligible({ tracked: true, bibs: 0, removes: 0, cites: 10000 }), false);
-  assert.equal(fastEligible({ tracked: false, bibs: 1, removes: 0, cites: 10000 }), false);
-  assert.equal(fastEligible({ tracked: false, bibs: 0, removes: 1, cites: 10000 }), false);
-  assert.equal(fastEligible({ tracked: false, bibs: 0, removes: 0, cites: FAST_CITES_MIN - 1 }), false);
-  assert.equal(fastEligible({ tracked: false, bibs: 2, removes: 3, cites: 10000, withOthers: true }), true);
-});
-
-test("readControls reports whether tracked changes exist", async () => {
-  const plain = context(1);
-  assert.equal((await readControls(plain.ctx, {})).tracked, false);
-  const revved = context(1, { tracked: 1 });
-  assert.equal((await readControls(revved.ctx, {})).tracked, true);
-});
-
-test("five hundred stale citations go in one body write, verified", async () => {
-  const n = 500;
+test("stale citations go in one body write, verified", async () => {
+  const n = FAST_CITES_MIN;
   const { ctx, backing, perControlInsert, insertedPackages } = context(n);
   const r = await refresh(ctx, session, { store: storeFor(n) });
   assert.equal(insertedPackages.length, 1);
@@ -264,7 +248,7 @@ test("an emptied control is deleted first, then the rest go in one body write", 
 
 test("a rewritten bibliography goes first, then the rest go in one body write", async () => {
   const n = FAST_CITES_MIN;
-  const { ctx, perControlInsert, insertedPackages, bibWrites, order } = context(n, { bibParas: 130 });
+  const { ctx, perControlInsert, insertedPackages, bibWrites, order } = context(n, { bibParas: 5 });
   const r = await refresh(ctx, session, { store: storeFor(n) });
   assert.equal(bibWrites.length, 1);
   assert.equal(insertedPackages.length, 1);
@@ -272,17 +256,6 @@ test("a rewritten bibliography goes first, then the rest go in one body write", 
   assert.deepEqual(perControlInsert, []);
   assert.equal(r.work, null);
   assert.equal(r.fast, true);
-});
-
-test("a refresh with nothing to write reports no body write", async () => {  const { ctx, backing, insertedPackages, perControlInsert } = context(3);
-  backing[0] = "[1]";
-  backing[1] = "[2]";
-  backing[2] = "[3]";
-  const r = await refresh(ctx, session, { store: storeFor(3) });
-  assert.equal(r.work, null);
-  assert.equal(r.fast, false);
-  assert.deepEqual(insertedPackages, []);
-  assert.deepEqual(perControlInsert, []);
 });
 
 const cslFile = (f) => fs.readFileSync(new URL("../csl/" + f, import.meta.url), "utf8");

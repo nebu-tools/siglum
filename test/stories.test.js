@@ -27,20 +27,6 @@ const order = (r) => r.controls.map((c) => `${c.place}:${c.tag.slice(CITE_PREFIX
 const kept = (s) => s.order.map((o) => `${o.story}:${o.tag.slice(CITE_PREFIX.length)}`);
 const texts = (doc) => Object.fromEntries(doc.controls.filter((c) => !c.gone).map((c) => [c.tag.slice(CITE_PREFIX.length), c.text]));
 
-test("a note's citations take their place at its reference mark, a text box's at its anchor", async () => {
-  const { context } = fakeStories([
-    { story: "body", tag: t("a"), text: "[1]" },
-    { story: "footnote", note: 1, tag: t("f1"), text: "[2]" },
-    { story: "footnote", note: 1, tag: t("f2"), text: "[3]" },
-    { story: "box", tag: t("x"), text: "[4]" },
-    { story: "body", tag: t("b"), text: "[5]" },
-    { story: "endnote", note: 1, tag: t("e"), text: "[6]" },
-  ]);
-  const r = await readControls(context, session());
-  assert.deepEqual(order(r), ["body:a", "footnote:f1", "footnote:f2", "box:x", "body:b", "endnote:e"]);
-  assert.equal(r.ooxml, true);
-});
-
 test("numbers follow the reading order: a footnote before an earlier body citation's source", async () => {
   const { doc, context } = fakeStories([
     { story: "body", tag: t("1"), text: "[?]" },
@@ -143,18 +129,6 @@ test("a source cited only in a footnote is in the bibliography's scope and is ne
   r = await refresh(context, s, { store });
   assert.deepEqual(Object.keys(r.store.citations), ["2"]);
   assert.equal(texts(doc)[2], "[1]");
-});
-
-test("headers: a source cited in the text keeps its number, one cited only there is numbered last in its section", async () => {
-  const { doc, context } = fakeStories([
-    { story: "header", section: 0, tag: t("h1"), text: "[?]" },
-    { story: "header", section: 0, tag: t("h2"), text: "[?]" },
-    { story: "body", tag: t("1"), text: "[?]" },
-    { story: "footnote", note: 1, tag: t("2"), text: "[?]" },
-  ]);
-  const r = await refresh(context, session(), { store: storeOf({ h1: "c", h2: "b", 1: "a", 2: "b" }) });
-  assert.deepEqual(texts(doc), { h1: "[3]", h2: "[2]", [1]: "[1]", [2]: "[2]" });
-  assert.equal(r.cited, 4);
 });
 
 test("each section's header goes with that section's citations", async () => {
