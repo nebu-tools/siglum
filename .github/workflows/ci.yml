@@ -14,6 +14,6 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm test
       - run: npm run build -- --base https://siglum.example.org

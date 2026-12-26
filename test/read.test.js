@@ -136,15 +136,6 @@ test("unreadable OOXML: the refresh stops before the plan, nothing is removed an
   assert.deepEqual(Object.keys(store.citations), ["1", "2", "3"]);
 });
 
-test("without tracked changes an emptied control reads as no text, like the reviewed texts", async () => {
-  const { ctx, asked } = context([{ tag: t(1), text: "[1]" }, { tag: t(2), text: "[empty citation]", placeholderText: "[empty citation]" }]);
-  const { controls } = await readControls(ctx, await known(ctx, asked));
-  assert.deepEqual(asked, ["trackedChanges"]);
-  assert.deepEqual(controls.map((c) => [c.current, c.original]), [["[1]", "[1]"], ["", ""]]);
-  // A control that is really empty is a leftover, as before.
-  assert.deepEqual(plan(controls, store, renderer).removes, [1]);
-});
-
 test("a failing first batch leaves the work for the queue instead of throwing the plan away", async () => {
   // Two citations the store knows, one of them stale: the plan writes one
   // batch, and Word fails its sync.

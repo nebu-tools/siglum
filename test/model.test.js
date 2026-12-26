@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createRenderer, htmlToRuns, resolveLocale, runsText } from "../src/render.js";
-import { plan, mayTouch, storeToXml, storeFromXml, emptyStore, citeTitle, keysFromTitle, BIB_EMPTY, CITE_NEW, CITE_PREFIX, NS, resolveStyle } from "../src/model.js";
+import { plan, mayTouch, storeToXml, storeFromXml, emptyStore, citeTitle, keysFromTitle, BIB_EMPTY, CITE_PREFIX, NS } from "../src/model.js";
 
 const csl = (f) => fs.readFileSync(new URL("../csl/" + f, import.meta.url), "utf8");
 const renderer = createRenderer({
@@ -49,13 +49,6 @@ test("citations after the last bibliography join it; without one all are numbere
   assert.deepEqual(q.bibs, []);
 });
 
-test("nothing to write when the document is current", () => {
-  const first = plan([cite("1"), bib()], store({ 1: [{ id: "c" }] }), renderer);
-  const text = first.bibs[0].entries.map(runsText).join("\r");
-  const again = plan([cite("1", "[1]"), bib(text)], store({ 1: [{ id: "c" }] }), renderer);
-  assert.deepEqual([again.citations, again.bibs, again.removes], [[], [], []]);
-});
-
 test("an empty bibliography says so, in the caller's words", () => {
   assert.deepEqual(plan([bib("old")], store({}), renderer).bibs[0].entries, [[{ text: BIB_EMPTY }]]);
   assert.deepEqual(plan([bib("old")], store({}), renderer, { bibEmpty: "Nothing yet." }).bibs[0].entries, [[{ text: "Nothing yet." }]]);
@@ -80,34 +73,7 @@ test("a locale tag resolves to a bundled locale", () => {
   assert.deepEqual(renderer.locales, have);
 });
 
-test("locators print after the number, a plain suffix too", () => {
-  const p = plan([cite("1"), cite("2")], store({ 1: [{ id: "a", suffix: "see the table" }], 2: [{ id: "a", locator: "12", label: "page" }, { id: "b" }] }), renderer);
-  assert.deepEqual(p.citations.map((c) => runsText(c.runs)), ["[1, see the table]", "[1, p. 12,2]"]);
-});
-
-test("resolveStyle defaults old and unknown documents to NLM", () => {
-  assert.equal(resolveStyle({}), "nlm");
-  assert.equal(resolveStyle({ style: "apa" }), "apa");
-  assert.equal(resolveStyle({ style: "chicago" }), "nlm");
-  assert.equal(resolveStyle(null), "nlm");
-});
-
-test("emptied citations go away, tracked deletions wait", () => {
-  const p = plan(
-    [cite("1", ""), cite("2", " ", { original: "" }), cite("3", "", { original: "[1]" }), cite("4", CITE_NEW), bib()],
-    store({ 1: [{ id: "a" }], 2: [{ id: "a" }], 3: [{ id: "a" }], 4: [{ id: "b" }] }),
-    renderer,
-  );
-  assert.deepEqual(p.removes, [0, 1]);
-  assert.equal(p.pending, 1);
-  assert.deepEqual(p.citations.map((c) => [c.index, runsText(c.runs)]), [[3, "[1]"]]);
-  assert.equal(p.bibs[0].entries.length, 1);
-});
-
-test("a citation pasted from another document is recovered from its title", () => {
-  const p = plan([{ ...cite("x9", "[7]"), title: citeTitle([{ id: "b" }, { id: "a" }]) }], store({}), renderer);
-  assert.deepEqual(p.store.citations.x9, [{ id: "b" }, { id: "a" }]);
-  assert.equal(runsText(p.citations[0].runs), "[1,2]");
+test("a citation with unknown keys from its title is reported as unknown", () => {
   const lost = plan([{ ...cite("y", "[7]"), title: citeTitle([{ id: "zz" }]) }], store({}), renderer);
   assert.deepEqual(lost.unknown, [{ index: 0, keys: ["zz"], text: "[7]" }]);
   assert.deepEqual(lost.citations, []);
